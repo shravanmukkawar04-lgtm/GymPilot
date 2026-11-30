@@ -1,9 +1,10 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, ArrowRight, BarChart3, Cake, Check, Circle, Fingerprint, MessageCircle, Package, PhoneCall, ReceiptText, RefreshCw, UserX } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, Line, LineChart, Pie, PieChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtDate, fmtTime, inr, photoUrl, useApi } from '@/lib/client';
-import { Avatar, Badge, Button, Card, Empty, ErrorNote, Loading, Stat, StatusBadge } from '@/components/ui';
+import { Avatar, Badge, Button, Card, Empty, ErrorNote, Loading, Modal, Stat, StatusBadge } from '@/components/ui';
 import { useUser } from '@/components/shell';
 
 const INCOME = '#2a78d6';
@@ -125,9 +126,52 @@ function GrowthGraph({ rows }: { rows: { label: string; joined: number; left: nu
   );
 }
 
+const BOYS = '#2a78d6';
+const GIRLS = '#e0559b';
+const OTHER = '#94a3b8';
+
+/** Money collected this month, split into boys, girls and everything else (walk-in sales, gender not set). */
+function CollectedByGender({ g, onClose }: { g: any; onClose: () => void }) {
+  const rows = [
+    { key: 'male', label: 'Boys', color: BOYS, month: Number(g?.male_month ?? 0), today: Number(g?.male_today ?? 0), payers: Number(g?.male_payers ?? 0) },
+    { key: 'female', label: 'Girls', color: GIRLS, month: Number(g?.female_month ?? 0), today: Number(g?.female_today ?? 0), payers: Number(g?.female_payers ?? 0) },
+    { key: 'other', label: 'Others', color: OTHER, month: Number(g?.other_month ?? 0), today: Number(g?.other_today ?? 0), payers: null as number | null },
+  ];
+  const total = rows.reduce((a, r) => a + r.month, 0);
+  const shown = rows.filter((r) => r.key !== 'other' || r.month > 0);
+  return (
+    <Modal title="Collected this month: boys vs girls" subtitle="Payments taken this month, by the member's gender" onClose={onClose}>
+      {total === 0
+        ? <Empty icon={ReceiptText} title="Nothing collected yet" text="No payments have been taken this month." />
+        : <>
+          <div className="flex h-3 rounded-full overflow-hidden bg-canvas mb-4" aria-hidden>
+            {shown.map((r) => r.month > 0 && <div key={r.key} style={{ width: `${(r.month / total) * 100}%`, background: r.color }} />)}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {shown.filter((r) => r.key !== 'other').map((r) => (
+              <div key={r.key} className="border border-line rounded-xl p-4">
+                <div className="flex items-center gap-2 text-muted text-[13px]"><span className="size-2.5 rounded-sm" style={{ background: r.color }} />{r.label}</div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums">{inr(r.month)}</div>
+                <div className="text-faint text-xs mt-1">{Math.round((r.month / total) * 100)}% · {r.payers} {r.payers === 1 ? 'member' : 'members'} · {inr(r.today)} today</div>
+              </div>
+            ))}
+          </div>
+          {rows[2].month > 0 && (
+            <p className="text-muted text-[13px] mt-3 flex items-center gap-2">
+              <span className="size-2.5 rounded-sm shrink-0" style={{ background: OTHER }} />
+              {inr(rows[2].month)} ({Math.round((rows[2].month / total) * 100)}%) came from walk-in sales or members with no gender set.
+            </p>
+          )}
+        </>}
+      <div className="mt-4 flex justify-end"><Button href="/billing">Open billing</Button></div>
+    </Modal>
+  );
+}
+
 function OwnerDashboard({ d }: { d: any }) {
   const k = d.kpis;
   const user = useUser();
+  const [showGender, setShowGender] = useState(false);
   const tasks = [
     { n: k.expiring_7, icon: RefreshCw, one: 'membership ends in the next 7 days', many: 'memberships end in the next 7 days', action: 'Renew', href: '/members?status=expiring' },
     { n: k.members_with_dues, icon: ReceiptText, one: `member owes money (${inr(k.dues_total)})`, many: `members owe money (${inr(k.dues_total)} in total)`, action: 'Collect', href: '/billing?status=due' },
@@ -150,6 +194,8 @@ function OwnerDashboard({ d }: { d: any }) {
         <p className="text-muted mt-0.5">Here is what is happening at your gym today.</p>
       </div>
 
+      {showGender && <CollectedByGender g={d.byGender} onClose={() => setShowGender(false)} />}
+
       {setupDone < SETUP.length && (
         <Card title="Get your gym ready" subtitle={`${setupDone} of ${SETUP.length} steps done`} className="mb-4">
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-1">
@@ -166,7 +212,7 @@ function OwnerDashboard({ d }: { d: any }) {
       <div className={`grid grid-cols-2 ${k.wa_connected ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3 mb-4`}>
         <Stat label="Active members" value={k.active_members} hint={`${k.new_week} joined this week · ${k.new_month} this month`} href="/members?status=active" />
         <Stat label="Came in today" value={k.checkins_today} hint={`${k.pt_today} PT sessions booked`} href="/attendance" />
-        <Stat label="Collected this month" value={inr(k.collected_month)} hint={`${inr(k.collected_month - k.pos_month)} members · ${inr(k.pos_month)} POS · ${inr(k.collected_today)} today`} href="/billing" />
+        <Stat label="Collected this month" value={inr(k.collected_month)} hint={`${inr(k.collected_month - k.pos_month)} members · ${inr(k.pos_month)} POS · ${inr(k.collected_today)} today`} onClick={() => setShowGender(true)} />
         {k.wa_connected && (
           <Stat label="WhatsApp cost this month" value={waMoney(k.wa_cost_month, k.wa_currency)} href="/messages?tab=setup"
             hint={k.wa_cost_error && !k.wa_messages_month ? 'Could not read from Meta' : `${waMoney(k.wa_cost_marketing, k.wa_currency)} marketing · ${waMoney(k.wa_cost_utility, k.wa_currency)} utility · ${k.wa_messages_month} messages`} />

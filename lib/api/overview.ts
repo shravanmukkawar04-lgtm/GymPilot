@@ -98,7 +98,7 @@ route('GET', '/dashboard', 'dashboard', async ({ user }) => {
   await tx(() => runAllAutomations()).catch((e) => console.error('[automations]', e));
   await tx(() => syncWhatsAppCostsIfStale()).catch((e) => console.error('[whatsapp costs]', e));
 
-  const [kpis, chart, recent, setup, graphs, birthdays] = await Promise.all([
+  const [kpis, chart, recent, setup, graphs, birthdays, byGender] = await Promise.all([
     one(`SELECT
       (SELECT count(*) FROM member_overview WHERE NOT archived AND status='active') active_members,
       (SELECT count(*) FROM attendance WHERE day=gym_today() AND member_id IS NOT NULL) checkins_today,
@@ -152,8 +152,20 @@ route('GET', '/dashboard', 'dashboard', async ({ user }) => {
                LATERAL (SELECT (o.dob + a.yrs * interval '1 year')::date AS last_bday) l
              WHERE NOT o.archived AND o.left_on IS NULL AND o.dob IS NOT NULL AND o.dob <= gym_today()) b
        WHERE next_bday <= gym_today() + 7 ORDER BY next_bday, name LIMIT 20`),
+    // Money collected this month (and today) from boys and from girls. Walk-in sales and members with no gender set are "other".
+    one(`SELECT
+        COALESCE(sum(p.amount) FILTER (WHERE lower(m.gender) = 'male'), 0) male_month,
+        COALESCE(sum(p.amount) FILTER (WHERE lower(m.gender) = 'female'), 0) female_month,
+        COALESCE(sum(p.amount) FILTER (WHERE m.id IS NULL OR lower(COALESCE(m.gender, '')) NOT IN ('male', 'female')), 0) other_month,
+        COALESCE(sum(p.amount) FILTER (WHERE p.paid_on = gym_today() AND lower(m.gender) = 'male'), 0) male_today,
+        COALESCE(sum(p.amount) FILTER (WHERE p.paid_on = gym_today() AND lower(m.gender) = 'female'), 0) female_today,
+        COALESCE(sum(p.amount) FILTER (WHERE p.paid_on = gym_today() AND (m.id IS NULL OR lower(COALESCE(m.gender, '')) NOT IN ('male', 'female'))), 0) other_today,
+        count(DISTINCT m.id) FILTER (WHERE lower(m.gender) = 'male') male_payers,
+        count(DISTINCT m.id) FILTER (WHERE lower(m.gender) = 'female') female_payers
+       FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id LEFT JOIN members m ON m.id = i.member_id
+       WHERE NOT p.voided AND date_trunc('month', p.paid_on) = date_trunc('month', gym_today()::timestamp)`),
   ]);
-  return { kind: 'owner', kpis, chart, recent, setup, graphs, birthdays };
+  return { kind: 'owner', kpis, chart, recent, setup, graphs, birthdays, byGender };
 });
 
 /** Data for the three graphs on the dashboard. Limited to the branch on screen, like the rest of it. */
