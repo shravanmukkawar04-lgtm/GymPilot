@@ -1,6 +1,6 @@
 /**
  * Which template each automatic-message switch in Settings sends. The keys are the built-in template keys
- * (see template-library.ts). "Membership ending" sends three: the reminder, the same-day notice and the expired notice.
+ * (see template-library.ts). "Membership ending" sends two: the reminder and the expired notice.
  * The senders are in messaging.ts (runAutomations) and notify.ts.
  *
  * The owner can choose a different template for any of them in Settings. The choice is kept in
@@ -9,7 +9,7 @@
 export const AUTO_TEMPLATES: Record<string, string[]> = {
   auto_welcome: ['memberregistration'],
   auto_renewal: ['renewalenrollmentconfirmation'],
-  auto_expiry: ['packageexpiryreminder', 'todaypackageexpirynotice', 'packageexpirednotification'],
+  auto_expiry: ['packageexpiryreminder', 'packageexpirednotification'],
   auto_freeze: ['membershipfreezenotification'],
   auto_birthday: ['happybirthday'],
   auto_dues: ['memberpaymentduereminder'],
@@ -26,8 +26,7 @@ export const AUTO_KEYS = Object.values(AUTO_TEMPLATES).flat();
 
 /** When one switch sends more than one message, the moment each is for. */
 export const AUTO_LABELS: Record<string, string> = {
-  packageexpiryreminder: '7, 3 and 1 days before',
-  todaypackageexpirynotice: 'On the day',
+  packageexpiryreminder: '2 days before',
   packageexpirednotification: 'The day after',
 };
 
@@ -40,7 +39,6 @@ const MEMBER = [...BASE, 'plan', 'package', 'expiry_date', 'start_date', 'days_l
 export const AUTO_VARS_FOR: Record<string, string[]> = {
   memberregistration: MEMBER,
   packageexpiryreminder: MEMBER,
-  todaypackageexpirynotice: MEMBER,
   packageexpirednotification: MEMBER,
   memberpaymentduereminder: MEMBER,
   happybirthday: MEMBER,

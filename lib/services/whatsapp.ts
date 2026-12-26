@@ -1,11 +1,9 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { one } from '../db';
 import { bad } from '../api/router';
 
-/** WhatsApp through Twilio: messages, Content templates (approved by Meta through Twilio), the sender's health and usage. */
-const API = 'https://api.twilio.com';
-const CONTENT = 'https://content.twilio.com';
-const MESSAGING = 'https://messaging.twilio.com';
+/** WhatsApp Business Platform (Cloud API). */
+const GRAPH = () => process.env.WHATSAPP_GRAPH_URL || 'https://graph.facebook.com/v24.0';
 
 /* ---------- Secrets are stored encrypted ---------- */
 
@@ -25,111 +23,81 @@ export function decrypt(stored: string) {
   return Buffer.concat([d.update(data), d.final()]).toString('utf8');
 }
 
-export type WaConfig = { sid: string; token: string; from: string; service: string | null; webhook_url: string | null };
+export type WaConfig = { token: string; phone_id: string; waba_id: string | null };
 
 /**
- * The current gym's Twilio connection. Each gym connects its own account and number on the
+ * The current gym's WhatsApp Business connection. Each gym connects its own number on the
  * WhatsApp setup tab; there is deliberately no site-wide .env fallback, which would make
  * every gym send from the same number.
  */
 export async function waConfig(): Promise<WaConfig | null> {
   const row = await one<any>('SELECT * FROM whatsapp_settings');
-  if (!row?.twilio_token_enc || !row.twilio_account_sid || !row.twilio_from) return null;
-  return {
-    sid: row.twilio_account_sid, token: decrypt(row.twilio_token_enc), from: row.twilio_from,
-    service: row.twilio_service_sid, webhook_url: row.webhook_url,
-  };
+  if (row?.access_token_enc && row.phone_number_id) {
+    return { token: decrypt(row.access_token_enc), phone_id: row.phone_number_id, waba_id: row.waba_id };
+  }
+  return null;
 }
 
-type Creds = Pick<WaConfig, 'sid' | 'token'>;
+/** Meta's error in words the owner can act on. */
+const metaError = (e: any, status: number) => (e.code === 190
+  ? 'WhatsApp: Meta no longer accepts the saved access token. In Messages, under WhatsApp setup, press Update details and paste a new permanent token. (code 190)'
+  : `WhatsApp: ${e.error_user_msg || e.error_data?.details || e.message || `error ${status}`}${e.code ? ` (code ${e.code})` : ''}`);
 
-/** One call to Twilio. A refusal is thrown with its reason, which the screens show to the owner. */
-async function twilio(cfg: Creds, url: string, init: { method?: string; json?: unknown; form?: Record<string, string> } = {}) {
-  const res = await fetch(url, {
-    method: init.method ?? (init.json || init.form ? 'POST' : 'GET'),
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${cfg.sid}:${cfg.token}`).toString('base64')}`,
-      ...(init.json ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: init.json ? JSON.stringify(init.json) : init.form ? new URLSearchParams(init.form) : undefined,
-    signal: AbortSignal.timeout(15_000), // a slow Twilio answer should not hang the screen
+async function graph(path: string, token: string, init: { method?: string; body?: unknown } = {}) {
+  const res = await fetch(`${GRAPH()}${path}`, {
+    method: init.method ?? 'GET',
+    headers: { Authorization: `Bearer ${token}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: AbortSignal.timeout(15_000), // a slow Meta answer should not hang the screen
   });
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401) throw bad(`Twilio did not accept the Account SID and Auth Token${data?.code ? ` (code ${data.code})` : ''}`);
-    throw bad(`Twilio: ${data?.message || `error ${res.status}`}${data?.code ? ` (code ${data.code})` : ''}`);
+    const e = data?.error ?? {};
+    throw new Error(metaError(e, res.status));
   }
   return data;
 }
 
-/** Follows Twilio's "next page" links, never leaving Twilio (the login travels with each request). */
-async function allPages(cfg: Creds, url: string, key: string) {
-  const rows: any[] = [];
-  let next: string | null = url;
-  for (let page = 0; next && page < 20; page++) {
-    const r: any = await twilio(cfg, next);
-    rows.push(...(r[key] ?? []));
-    next = r.meta?.next_page_url ?? null;
-    if (next && new URL(next).origin !== new URL(url).origin) next = null;
-  }
-  return rows;
+export async function verifyConnection(phoneId: string, wabaId: string, token: string) {
+  const info = await graph(`/${phoneId}?fields=display_phone_number,verified_name,quality_rating`, token);
+  await graph(`/${wabaId}/message_templates?limit=1&fields=name`, token);
+  return { display_phone: info.display_phone_number as string, verified_name: info.verified_name as string, quality_rating: (info.quality_rating ?? null) as string | null };
 }
 
-/* ---------- The number ---------- */
-
-/** The WhatsApp sender for a number like +919876543210, or null when the account does not have it. */
-async function findSender(cfg: Creds, from: string) {
-  const senders = await allPages(cfg, `${MESSAGING}/v2/Channels/Senders?Channel=whatsapp&PageSize=50`, 'senders');
-  return senders.find((s) => s.sender_id === `whatsapp:${from}`) ?? null;
-}
-
-export async function verifyConnection(cfg: Creds & { from: string; service?: string | null }) {
-  const sender = await findSender(cfg, cfg.from);
-  if (!sender) throw new Error(`${cfg.from} is not a WhatsApp sender in this Twilio account. Register it in Twilio under Messaging, Senders, WhatsApp senders.`);
-  if (!String(sender.status).startsWith('ONLINE')) throw new Error(`${cfg.from} is not online in Twilio yet (status: ${sender.status}).`);
-  if (cfg.service) await twilio(cfg, `${MESSAGING}/v1/Services/${cfg.service}`);
-  return { display_phone: cfg.from, verified_name: (sender.profile?.name ?? null) as string | null, quality_rating: (sender.properties?.quality_rating ?? null) as string | null };
-}
-
-/** "10K Customers/24hr" becomes 10000. Null when there is no number in it. */
-export function parseLimit(text: string | null) {
-  const m = (text ?? '').match(/^\s*([\d.,]+)\s*(K)?/i);
-  return m ? Math.round(Number(m[1].replace(/,/g, '')) * (m[2] ? 1000 : 1)) || null : null;
-}
-
-/** The number's quality and daily limit, and the account's remaining balance. */
+/**
+ * What Meta tells us about the number right now: quality and how many people it may message in 24 hours.
+ * Meta has no way to read the prepaid credit balance through the API, so the balance itself is not here.
+ */
 export async function liveNumberStatus(cfg: WaConfig) {
-  const [sender, money] = await Promise.all([
-    findSender(cfg, cfg.from),
-    // A Twilio subaccount spends its parent's balance and cannot read it, so a missing balance is not an error.
-    twilio(cfg, `${API}/2010-04-01/Accounts/${cfg.sid}/Balance.json`).catch(() => null),
-  ]);
-  const tier = (sender?.properties?.messaging_limit ?? null) as string | null;
-  return {
-    quality_rating: (sender?.properties?.quality_rating ?? null) as string | null, tier, limit: parseLimit(tier),
-    balance: money?.balance != null ? Number(money.balance) : null, currency: money?.currency ? String(money.currency).toUpperCase() : null,
-  };
+  const info = await graph(`/${cfg.phone_id}?fields=quality_rating,messaging_limit_tier`, cfg.token)
+    // An account that does not offer the limit field still answers for quality.
+    .catch(() => graph(`/${cfg.phone_id}?fields=quality_rating`, cfg.token));
+  const tier = (info.messaging_limit_tier ?? null) as string | null;
+  const limit = tier === 'TIER_UNLIMITED' ? null : Number((tier ?? '').match(/^TIER_(\d+)(K)?$/)?.[1] ?? 0) * (tier?.endsWith('K') ? 1000 : 1) || null;
+  return { quality_rating: (info.quality_rating ?? null) as string | null, tier, limit };
 }
 
-/* ---------- Costs ---------- */
-
-/** Twilio bills its own fee per message, on top of the WhatsApp fee for each template. */
-const COST_CATEGORIES: Record<string, string> = {
-  marketing: 'channels-whatsapp-template-marketing', utility: 'channels-whatsapp-template-utility',
-  authentication: 'channels-whatsapp-template-authentication',
-  'twilio fee, sent': 'channels-messaging-outbound', 'twilio fee, received': 'channels-messaging-inbound',
-};
-
-/** What the Twilio account was charged for WhatsApp, per day and category. Twilio's days are in GMT. */
-export async function fetchUsage(cfg: WaConfig, startDay: string, endDay: string) {
-  const lists = await Promise.all(Object.entries(COST_CATEGORIES).map(async ([category, name]) => {
-    const query = new URLSearchParams({ Category: name, StartDate: startDay, EndDate: endDay, IncludeSubaccounts: 'false', PageSize: '1000' });
-    const r = await twilio(cfg, `${API}/2010-04-01/Accounts/${cfg.sid}/Usage/Records/Daily.json?${query}`);
-    return (r.usage_records ?? []).map((u: any) => ({
-      day: String(u.start_date), category, volume: Number(u.count ?? 0) || 0, cost: Number(u.price ?? 0) || 0, currency: u.price_unit ? String(u.price_unit).toUpperCase() : null,
-    }));
-  }));
-  return lists.flat().filter((p) => p.volume || p.cost) as { day: string; category: string; volume: number; cost: number; currency: string | null }[];
+/**
+ * Meta's pricing report: what messages cost, per day and category, between two moments (unix seconds).
+ * The currency is the account's own. Meta can take a day to settle the latest numbers.
+ */
+export async function fetchPricing(cfg: WaConfig, startUnix: number, endUnix: number) {
+  const fields = `currency,pricing_analytics.start(${startUnix}).end(${endUnix}).granularity(DAILY).dimensions(["PRICING_CATEGORY"])`;
+  const res = await fetch(`${GRAPH()}/${cfg.waba_id}?fields=${encodeURIComponent(fields)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(10_000),
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = data?.error ?? {};
+    throw new Error(metaError(e, res.status));
+  }
+  const points: { start: number; category: string; volume: number; cost: number }[] = [];
+  for (const block of data.pricing_analytics?.data ?? []) {
+    for (const p of block.data_points ?? []) {
+      points.push({ start: Number(p.start), category: String(p.pricing_category ?? 'other').toLowerCase(), volume: Number(p.volume ?? 0), cost: Number(p.cost ?? 0) });
+    }
+  }
+  return { currency: (data.currency ?? null) as string | null, points };
 }
 
 /* ---------- Templates ---------- */
@@ -151,27 +119,16 @@ const SAMPLES: Record<string, string> = {
   holiday_name: 'Diwali', holiday_date: '8 Nov 2026', reopen_date: '10 Nov 2026', open_time: '7 AM', close_time: '12 PM',
 };
 
-/** Twilio wants numbered blanks. Each {{name}} becomes {{1}}, {{2}} and so on, in order. */
-export function toNumbered(body: string) {
+/** WhatsApp wants numbered blanks. Each {{name}} becomes {{1}}, {{2}} and so on, in order. */
+export function toMetaBody(body: string) {
   const vars: string[] = [];
   const text = body.replace(VAR, (_, v) => { vars.push(v); return `{{${vars.length}}}`; });
   return { text, vars };
 }
 
-/** The names inside a text's blanks, in order. */
-export const blankNames = (text: string) => [...text.matchAll(VAR)].map((m) => m[1]);
-
-type Wording = { body: string; header?: string | null; footer?: string | null };
-
-/** Twilio's text templates have no separate heading or footer, so they become a bold first line and an italic last line. */
-export function fullText(t: Wording) {
-  const header = t.header?.replace(/[*\r\n]+/g, ' ').trim(), footer = t.footer?.replace(/[_\r\n]+/g, ' ').trim();
-  return [header && `*${header}*`, t.body.trim(), footer && `_${footer}_`].filter(Boolean).join('\n\n');
-}
-
-export function validateForWhatsApp(t: Wording) {
+export function validateForMeta(t: { body: string; header?: string | null; footer?: string | null }) {
   const body = t.body.trim();
-  if (fullText(t).length > 1024) throw bad('The message, with its heading and footer, must be 1024 characters or fewer for WhatsApp');
+  if (body.length > 1024) throw bad('The message must be 1024 characters or fewer for WhatsApp');
   if (/^\{\{/.test(body)) throw bad('WhatsApp does not allow a message to start with a blank like {{name}}. Add a word before it, like "Dear".');
   if (/\}\}$/.test(body)) throw bad('WhatsApp does not allow a message to end with a blank. Add a word or full stop after it.');
   if (/\}\}\s*\{\{/.test(body)) throw bad('WhatsApp does not allow two blanks side by side. Add a word between them.');
@@ -181,73 +138,41 @@ export function validateForWhatsApp(t: Wording) {
   if (t.footer && /[{}]/.test(t.footer)) throw bad('The footer cannot contain blanks');
 }
 
+function components(t: any) {
+  const { text, vars } = toMetaBody(t.body.trim());
+  return [
+    ...(t.header ? [{ type: 'HEADER', format: 'TEXT', text: t.header }] : []),
+    { type: 'BODY', text, ...(vars.length ? { example: { body_text: [vars.map((v) => SAMPLES[v] ?? 'Sample')] } } : {}) },
+    ...(t.footer ? [{ type: 'FOOTER', text: t.footer }] : []),
+  ];
+}
+
 export const templateSlug = (name: string, id: number) =>
   `${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'template'}_${id}`;
 
-/** True for a template that lives in Twilio. Ids from the earlier direct Meta connection do not count. */
-export const isTwilioTemplate = (t: { wa_template_id?: string | null } | null | undefined) => !!t?.wa_template_id?.startsWith('HX');
-
-/** Twilio says "received" and then "pending" while Meta reviews; the app shows both as waiting. */
-export const approvalStatus = (status: unknown) => {
-  const s = String(status ?? '').toUpperCase();
-  return !s || s === 'RECEIVED' ? 'PENDING' : s;
-};
-
-/** Creates the template in Twilio and sends it to WhatsApp for approval. */
 export async function submitTemplate(cfg: WaConfig, t: any, slug: string) {
-  const { text, vars } = toNumbered(fullText(t));
-  const content = await twilio(cfg, `${CONTENT}/v1/Content`, {
-    json: {
-      friendly_name: slug, language: t.language,
-      variables: Object.fromEntries(vars.map((v, i) => [String(i + 1), SAMPLES[v] ?? 'Sample'])),
-      types: { 'twilio/text': { body: text } },
-    },
-  });
-  try {
-    const r = await twilio(cfg, `${CONTENT}/v1/Content/${content.sid}/ApprovalRequests/whatsapp`, { json: { name: slug, category: t.category } });
-    return { id: content.sid as string, status: approvalStatus(r.status), category: (r.category ?? null) as string | null };
-  } catch (e) {
-    await deleteSubmittedTemplate(cfg, content.sid).catch(() => {}); // do not leave a copy that was never submitted
-    throw e;
-  }
+  return graph(`/${cfg.waba_id}/message_templates`, cfg.token, {
+    method: 'POST',
+    body: { name: slug, language: t.language, category: t.category, components: components(t) },
+  }) as Promise<{ id: string; status: string; category: string }>;
 }
 
-export const deleteSubmittedTemplate = (cfg: WaConfig, sid: string) =>
-  twilio(cfg, `${CONTENT}/v1/Content/${sid}`, { method: 'DELETE' });
+export const editSubmittedTemplate = (cfg: WaConfig, t: any) =>
+  graph(`/${t.wa_template_id}`, cfg.token, { method: 'POST', body: { components: components(t) } });
 
-export type RemoteTemplate = {
-  id: string; name: string; language: string; status: string; category: string | null; reason: string | null;
-  body: string | null; header: string | null; footer: string | null; vars: string[]; importable: boolean;
-};
+export const deleteSubmittedTemplate = (cfg: WaConfig, name: string) =>
+  graph(`/${cfg.waba_id}/message_templates?name=${encodeURIComponent(name)}`, cfg.token, { method: 'DELETE' });
 
-/** One Twilio template as the app uses it, or null when it was never sent to WhatsApp. */
-export function readRemote(r: any, approval: any): RemoteTemplate | null {
-  const status = String(approval?.status ?? '').toLowerCase();
-  if (!status || status === 'unsubmitted') return null;
-  const type: any = Object.values(r.types ?? {}).find((x: any) => typeof x?.body === 'string') ?? null;
-  const vars = type ? blankNames(type.body) : [];
-  // Blanks in a heading, link or picture cannot be filled by the app, and would go out with their sample values.
-  const elsewhere = blankNames(JSON.stringify(r.types ?? {})).some((v) => !vars.includes(v));
-  return {
-    id: r.sid, name: approval.name || r.friendly_name, language: r.language, status: approvalStatus(status),
-    category: approval.category ? String(approval.category).toUpperCase() : null, reason: approval.rejection_reason || null,
-    body: type?.body ?? null, header: type?.header_text ?? null, footer: type?.footer ?? null, vars, importable: !!type && !elsewhere,
-  };
-}
-
-/** `known` are the template ids this gym already uses: their approval is asked for one by one if the list leaves it out. */
-export async function listRemoteTemplates(cfg: WaConfig, known: string[] = []) {
-  const rows = await allPages(cfg, `${CONTENT}/v1/ContentAndApprovals?PageSize=100`, 'contents');
-  const out: RemoteTemplate[] = [];
-  for (const r of rows) {
-    let a = r.approval_requests ?? r.approvals;
-    if (Array.isArray(a)) a = a[0];
-    a = a?.whatsapp ?? a;
-    if (!a?.status && known.includes(r.sid)) a = (await twilio(cfg, `${CONTENT}/v1/Content/${r.sid}/ApprovalRequests`)).whatsapp;
-    const t = readRemote(r, a);
-    if (t) out.push(t);
+export async function listRemoteTemplates(cfg: WaConfig) {
+  const rows: any[] = [];
+  let path: string | null = `/${cfg.waba_id}/message_templates?limit=100&fields=id,name,status,category,language,rejected_reason,components`;
+  for (let page = 0; path && page < 10; page++) {
+    const r: any = await graph(path, cfg.token);
+    rows.push(...(r.data ?? []));
+    const after: string | undefined = r.paging?.next ? r.paging?.cursors?.after : undefined;
+    path = after ? `/${cfg.waba_id}/message_templates?limit=100&fields=id,name,status,category,language,rejected_reason,components&after=${after}` : null;
   }
-  return out;
+  return rows;
 }
 
 /* ---------- Sending ---------- */
@@ -255,27 +180,16 @@ export async function listRemoteTemplates(cfg: WaConfig, known: string[] = []) {
 /** WhatsApp rejects blanks containing line breaks, tabs or long runs of spaces. */
 const cleanParam = (v: string) => v.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim() || '-';
 
-/** `keys` are the template's own blank names in order, for a template made in Twilio; otherwise they are 1, 2, 3... */
-export async function sendTemplate(cfg: WaConfig, m: { to: string; content_sid: string; params: string[]; keys?: string[] | null }) {
-  const vars = Object.fromEntries(m.params.map((p, i) => [m.keys?.[i] ?? String(i + 1), cleanParam(p)]));
-  const r = await twilio(cfg, `${API}/2010-04-01/Accounts/${cfg.sid}/Messages.json`, {
-    form: {
-      To: `whatsapp:+${m.to}`, From: `whatsapp:${cfg.from}`, ContentSid: m.content_sid,
-      ...(m.params.length ? { ContentVariables: JSON.stringify(vars) } : {}),
-      ...(cfg.service ? { MessagingServiceSid: cfg.service } : {}),
-      ...(cfg.webhook_url ? { StatusCallback: cfg.webhook_url } : {}),
+export async function sendTemplate(cfg: WaConfig, m: { to: string; name: string; language: string; params: string[] }) {
+  const r = await graph(`/${cfg.phone_id}/messages`, cfg.token, {
+    method: 'POST',
+    body: {
+      messaging_product: 'whatsapp', to: m.to, type: 'template',
+      template: {
+        name: m.name, language: { code: m.language },
+        ...(m.params.length ? { components: [{ type: 'body', parameters: m.params.map((p) => ({ type: 'text', text: cleanParam(p) })) }] } : {}),
+      },
     },
   });
-  return (r.sid ?? '') as string;
-}
-
-/* ---------- Webhook ---------- */
-
-/** Twilio signs the exact address it called followed by every field, sorted by name, using the account's Auth Token. */
-export function validSignature(url: string, params: URLSearchParams, header: string | null, token: string) {
-  if (!header) return false;
-  const data = [...new Set(params.keys())].sort().reduce((s, k) => s + [...new Set(params.getAll(k))].sort().map((v) => k + v).join(''), url);
-  const expected = Buffer.from(createHmac('sha1', token).update(data, 'utf8').digest('base64'));
-  const given = Buffer.from(header);
-  return expected.length === given.length && timingSafeEqual(expected, given);
+  return (r.messages?.[0]?.id ?? '') as string;
 }

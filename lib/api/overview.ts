@@ -7,7 +7,7 @@ import { branchCookie, can, clearCookie, PERMISSIONS, sessionCookie } from './se
 import { runAllAutomations } from '../services/notify';
 import { getSettings } from '../services/billing';
 import { AUTO_KEYS } from '../automation-templates';
-import { NO_CREDIT, syncWhatsAppCostsIfStale } from '../services/wa-costs';
+import { syncWhatsAppCostsIfStale } from '../services/wa-costs';
 import { photoResponse, PhotoKind, savePhoto } from '../services/photos';
 
 /* ---------- Login ---------- */
@@ -115,15 +115,15 @@ route('GET', '/dashboard', 'dashboard', async ({ user }) => {
       (SELECT count(*) FROM member_overview WHERE NOT archived AND dues > 0) members_with_dues,
       (SELECT count(*) FROM leads WHERE next_followup <= gym_today() AND status NOT IN ('won','lost')) followups_due,
       (SELECT count(*) FROM products WHERE active AND stock <= reorder_level) low_stock,
-      (SELECT twilio_token_enc IS NOT NULL FROM whatsapp_settings) wa_connected,
-      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE source='twilio' AND day >= date_trunc('month',gym_today()::timestamp)::date) wa_cost_month,
-      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE source='twilio' AND day >= date_trunc('month',gym_today()::timestamp)::date AND category='marketing') wa_cost_marketing,
-      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE source='twilio' AND day >= date_trunc('month',gym_today()::timestamp)::date AND category='utility') wa_cost_utility,
-      (SELECT COALESCE(sum(volume),0) FROM whatsapp_costs WHERE category='twilio fee, sent' AND source='twilio' AND day >= date_trunc('month',gym_today()::timestamp)::date) wa_messages_month,
-      (SELECT max(currency) FROM whatsapp_costs WHERE source='twilio') wa_currency,
+      (SELECT access_token_enc IS NOT NULL FROM whatsapp_settings) wa_connected,
+      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE day >= date_trunc('month',gym_today()::timestamp)::date) wa_cost_month,
+      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE day >= date_trunc('month',gym_today()::timestamp)::date AND category='marketing') wa_cost_marketing,
+      (SELECT COALESCE(sum(cost),0) FROM whatsapp_costs WHERE day >= date_trunc('month',gym_today()::timestamp)::date AND category='utility') wa_cost_utility,
+      (SELECT COALESCE(sum(volume),0) FROM whatsapp_costs WHERE day >= date_trunc('month',gym_today()::timestamp)::date) wa_messages_month,
+      (SELECT max(currency) FROM whatsapp_costs) wa_currency,
       (SELECT costs_error FROM whatsapp_settings) wa_cost_error,
       (SELECT count(*) FROM messages WHERE status='queued') messages_queued,
-      (SELECT count(*) FROM messages WHERE status='failed' AND channel='whatsapp' AND error ~ '${NO_CREDIT}' AND created_at > now() - interval '3 days') wa_no_credit,
+      (SELECT count(*) FROM messages WHERE status='failed' AND channel='whatsapp' AND error LIKE '%131042%' AND created_at > now() - interval '3 days') wa_no_credit,
       (SELECT count(DISTINCT device_user_id) FROM biometric_punches WHERE result='unknown') unmatched,
       (SELECT count(*) FROM attendance WHERE day=gym_today() AND NOT membership_ok) flagged_today,
       (SELECT count(*) FROM member_overview WHERE NOT archived AND status='active' AND COALESCE(last_visit, joined_on) < gym_today() - (SELECT inactive_days FROM settings)) inactive,

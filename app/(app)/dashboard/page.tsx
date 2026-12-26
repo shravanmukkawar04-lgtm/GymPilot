@@ -176,7 +176,7 @@ function OwnerDashboard({ d }: { d: any }) {
     { n: k.expiring_7, icon: RefreshCw, one: 'membership ends in the next 7 days', many: 'memberships end in the next 7 days', action: 'Renew', href: '/members?status=expiring' },
     { n: k.members_with_dues, icon: ReceiptText, one: `member owes money (${inr(k.dues_total)})`, many: `members owe money (${inr(k.dues_total)} in total)`, action: 'Collect', href: '/billing?status=due' },
     { n: k.followups_due, icon: PhoneCall, one: 'enquiry needs a follow-up call', many: 'enquiries need a follow-up call', action: 'Call', href: '/leads' },
-    { n: k.wa_no_credit, icon: MessageCircle, one: 'WhatsApp message was refused because the Twilio account is out of credit or suspended', many: 'WhatsApp messages were refused because the Twilio account is out of credit or suspended', action: 'Check', href: '/messages?tab=setup' },
+    { n: k.wa_no_credit, icon: MessageCircle, one: 'WhatsApp message was refused because Meta credit ran out', many: 'WhatsApp messages were refused because Meta credit ran out', action: 'Check', href: '/messages?tab=setup' },
     { n: k.messages_queued, icon: MessageCircle, one: 'reminder is ready to send', many: 'reminders are ready to send', action: 'Send', href: '/messages' },
     { n: k.flagged_today, icon: AlertTriangle, one: 'person entered today without a valid membership', many: 'people entered today without a valid membership', action: 'Review', href: '/attendance' },
     { n: k.inactive, icon: UserX, one: 'active member has stopped coming', many: 'active members have stopped coming', action: 'View', href: '/members?status=inactive' },
@@ -215,7 +215,7 @@ function OwnerDashboard({ d }: { d: any }) {
         <Stat label="Collected this month" value={inr(k.collected_month)} hint={`${inr(k.collected_month - k.pos_month)} members · ${inr(k.pos_month)} POS · ${inr(k.collected_today)} today`} onClick={() => setShowGender(true)} />
         {k.wa_connected && (
           <Stat label="WhatsApp cost this month" value={waMoney(k.wa_cost_month, k.wa_currency)} href="/messages?tab=setup"
-            hint={k.wa_cost_error && !k.wa_messages_month ? 'Could not read from Twilio' : `${waMoney(k.wa_cost_marketing, k.wa_currency)} marketing · ${waMoney(k.wa_cost_utility, k.wa_currency)} utility · ${k.wa_messages_month} messages`} />
+            hint={k.wa_cost_error && !k.wa_messages_month ? 'Could not read from Meta' : `${waMoney(k.wa_cost_marketing, k.wa_currency)} marketing · ${waMoney(k.wa_cost_utility, k.wa_currency)} utility · ${k.wa_messages_month} messages`} />
         )}
         <Stat label="Money still due" value={inr(k.dues_total)} hint={`from ${k.members_with_dues} members`} href="/billing?status=due" tone={k.dues_total > 0 ? 'red' : undefined} />
       </div>

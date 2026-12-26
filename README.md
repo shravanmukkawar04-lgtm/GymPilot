@@ -65,11 +65,9 @@ Other brands can send scans to `POST /api/biometric/punch` with header `x-device
 
 Reminders for expiring plans, dues and birthdays are prepared daily in **Messages**. Without any setup, WhatsApp opens with the text typed in, and you press send.
 
-### WhatsApp through Twilio
+### WhatsApp Business
 
-Each gym connects its own Twilio account and number under **Messages → WhatsApp setup** (owner only). The page lists what to collect from Twilio. All gyms share one webhook address; each event is matched to its gym by Twilio account and number, and checked with that gym's Auth Token. Your token is stored encrypted using `JWT_SECRET`, so if you change that secret, connect again.
-
-Moving from the earlier direct Meta connection: run `npm run db:setup` **before** deploying this version, then connect Twilio. Templates approved with Meta directly need approval again through Twilio. Costs read from Meta stay in the history.
+Each gym connects its own number under **Messages → WhatsApp setup** (owner only). The page lists what to collect from Meta. All gyms share one webhook address; each event is matched to its gym by the phone number it was sent to, and checked with that gym's App Secret. Your token is stored encrypted using `JWT_SECRET`, so if you change that secret, connect again.
 
 1. **Messages → Templates**: create a template, or use the built-in holiday ones, and click **Send for approval**.
 2. Click **Check approval** until it shows Approved. Meta usually takes minutes to a day.
@@ -77,7 +75,7 @@ Moving from the earlier direct Meta connection: run `npm run db:setup` **before*
 
 Any `{{word}}` other than `name`, `plan`, `expiry_date`, `due_amount` and `gym_name` becomes a box to fill in when sending. A word ending in `_date` shows a date picker and `_time` a time picker.
 
-WhatsApp only permits bulk sending with approved templates, to people who agreed to hear from you. Twilio bills per message (its own fee plus WhatsApp's), and Meta limits how many people a new number can reach each day. Members who reply STOP are left out of bulk messages. This needs the webhook address pasted into the WhatsApp sender in Twilio. It and the Delivered/Read counts need a public HTTPS address.
+WhatsApp only permits bulk sending with approved templates, to people who agreed to hear from you. Meta bills per message and limits how many people a new number can reach each day. Members who reply STOP are left out of bulk messages. This and the Delivered/Read counts need the webhook, which needs a public HTTPS address.
 
 ### SMS and email
 

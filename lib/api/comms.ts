@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { asTenant, insert, one, q, tx, update } from '../db';
 import { bad, notFound, parse, route } from './router';
-import { costHistory, NO_CREDIT, syncWhatsAppCosts } from '../services/wa-costs';
+import { costHistory, syncWhatsAppCosts } from '../services/wa-costs';
 import * as s from './schemas';
 import { AUTO_VARS, channelStatus, countAudience, flushQueue, processCampaign, queueAudience } from '../services/messaging';
 import { runAllAutomations } from '../services/notify';
 import {
-  blankNames, deleteSubmittedTemplate, encrypt, isTwilioTemplate, listRemoteTemplates, liveNumberStatus, submitTemplate, templateSlug, validateForWhatsApp, verifyConnection, waConfig, WaConfig,
+  deleteSubmittedTemplate, editSubmittedTemplate, encrypt, listRemoteTemplates, liveNumberStatus, submitTemplate, templateSlug, validateForMeta, verifyConnection, waConfig,
 } from '../services/whatsapp';
 
 const templateSchema = z.object({
@@ -80,24 +80,10 @@ route('DELETE', '/comms/messages/:id', 'comms', async ({ params }) => {
 
 /* ---------- Templates ---------- */
 
-async function requireTwilio() {
+async function requireWaba() {
   const cfg = await waConfig();
-  if (!cfg) throw bad('Connect your Twilio account first (WhatsApp setup tab)');
+  if (!cfg?.waba_id) throw bad('Connect your WhatsApp Business account first (WhatsApp setup tab)');
   return cfg;
-}
-
-/** Sends a template for approval and remembers where it lives in Twilio. A resubmission needs a new name, because WhatsApp will not reuse the old one straight away. */
-async function submitAndSave(cfg: WaConfig, t: any, changes: Record<string, unknown>, newName: boolean) {
-  // Library templates go out under their exact name; other templates get a name made from theirs.
-  const base = t.key && /^[a-z0-9_]+$/.test(t.key) ? t.key : templateSlug(t.name, t.id);
-  const slug = newName ? `${base}_${Date.now().toString(36)}` : base;
-  const r = await submitTemplate(cfg, t, slug);
-  const saved = await update('message_templates', t.id, {
-    ...changes, wa_template_name: slug, wa_template_id: r.id, wa_status: r.status, wa_rejected_reason: null, wa_category: r.category, wa_vars: null,
-  });
-  // The earlier copy is no longer used. Leaving it behind does no harm, so a failure here is only noted.
-  if (isTwilioTemplate(t)) await deleteSubmittedTemplate(cfg, t.wa_template_id).catch((e) => console.error('[old template]', e));
-  return saved;
 }
 
 route('POST', '/comms/templates', 'comms', async ({ body }) => insert('message_templates', parse(templateSchema, body)));
@@ -106,111 +92,102 @@ route('PUT', '/comms/templates/:id', 'comms', async ({ params, body }) => {
   const v = parse(templateSchema, body);
   const old = await one<any>('SELECT * FROM message_templates WHERE id=$1', [params.id]);
   if (!old) throw notFound('Template not found');
-  if (isTwilioTemplate(old)) {
+  if (old.wa_template_id) {
     if (v.category !== old.category || v.language !== old.language) throw bad('Category and language cannot change after a template is sent to WhatsApp. Create a new template instead.');
-    // Renaming a blank ({{1}} to {{name}}) changes only this copy: the app fills the blanks by position. still has the wording it approved.
+    // Renaming a blank ({{1}} to {{name}}) changes only this copy: WhatsApp sees the blanks by position, so the wording it approved is the same.
     const shape = (x: string | null | undefined) => (x ?? '').replace(/\{\{\s*\w+\s*\}\}/g, '{{}}');
     const changed = shape(v.body) !== shape(old.body) || shape(v.header) !== shape(old.header) || (v.footer ?? null) !== old.footer;
     if (changed) {
-      // Twilio cannot change a template once it is submitted, so the new wording goes in as a new one.
-      validateForWhatsApp(v);
-      return submitAndSave(await requireTwilio(), { ...old, ...v }, v, true);
+      validateForMeta(v);
+      await editSubmittedTemplate(await requireWaba(), { ...old, ...v });
+      return update('message_templates', params.id, { ...v, wa_status: 'PENDING', wa_rejected_reason: null });
     }
   }
   return update('message_templates', params.id, v);
 });
 
 route('POST', '/comms/templates/sync', 'comms', async () => {
-  const cfg = await requireTwilio();
-  const local = await q<any>('SELECT id, key, body, wa_template_name, wa_template_id FROM message_templates');
-  const remote = await listRemoteTemplates(cfg, local.filter(isTwilioTemplate).map((l) => l.wa_template_id));
-  const byId = new Map(local.filter(isTwilioTemplate).map((l) => [l.wa_template_id, l]));
-  // A template not linked yet matches Twilio's template of the same name, so one made in Twilio by hand is linked, not copied.
-  const byName = new Map<string, any>();
-  for (const l of local) {
-    if (isTwilioTemplate(l)) continue;
-    if (l.key) byName.set(l.key, l);
-    if (l.wa_template_name) byName.set(l.wa_template_name, l);
-  }
-  // Names already in use here, so an older copy of a template is not imported next to it.
-  const taken = new Set(local.filter(isTwilioTemplate).flatMap((l) => [l.key, l.wa_template_name]).filter(Boolean));
+  const cfg = await requireWaba();
+  const remote = await listRemoteTemplates(cfg);
+  const local = await q<any>('SELECT id, key, wa_template_name FROM message_templates WHERE wa_template_name IS NOT NULL OR key IS NOT NULL');
+  // A library template matches Meta's template of the same name, so one made in Meta by hand is linked, not copied.
+  const known = new Map<string, number>();
+  for (const l of local) { if (l.key) known.set(l.key, l.id); if (l.wa_template_name) known.set(l.wa_template_name, l.id); }
   let imported = 0;
   for (const r of remote) {
-    const state = { wa_status: r.status, wa_template_id: r.id, wa_template_name: r.name, wa_rejected_reason: r.reason, wa_category: r.category };
-    const linked = byId.get(r.id);
-    if (linked) { await update('message_templates', linked.id, state); continue; }
-    const match = byName.get(r.name);
-    if (match) {
-      // Only when both have the same number of blanks; otherwise the details would land in the wrong places.
-      if (r.importable && blankNames(match.body).length === r.vars.length) {
-        await update('message_templates', match.id, { ...state, wa_vars: JSON.stringify(r.vars) });
-        byName.delete(r.name);
-      }
-      continue;
+    const existing = known.get(r.name);
+    const reason = r.rejected_reason && r.rejected_reason !== 'NONE' ? r.rejected_reason : null;
+    if (existing) {
+      await update('message_templates', existing, { wa_status: r.status, wa_template_id: r.id, wa_template_name: r.name, wa_rejected_reason: reason, wa_category: r.category ?? null });
+    } else {
+      const part = (type: string) => (r.components ?? []).find((c: any) => c.type === type)?.text ?? null;
+      const body = part('BODY');
+      if (!body) continue;
+      await insert('message_templates', {
+        name: r.name.replace(/_/g, ' '), body, header: part('HEADER'), footer: part('FOOTER'), category: r.category === 'MARKETING' ? 'MARKETING' : 'UTILITY',
+        language: r.language, wa_template_name: r.name, wa_template_id: r.id, wa_status: r.status, wa_rejected_reason: reason, wa_category: r.category ?? null,
+      });
+      imported++;
     }
-    if (!r.importable || !r.body || taken.has(r.name)) continue;
-    await insert('message_templates', {
-      ...state, name: r.name.replace(/_/g, ' '), body: r.body, header: r.header, footer: r.footer,
-      category: r.category === 'MARKETING' ? 'MARKETING' : 'UTILITY', language: r.language, wa_vars: JSON.stringify(r.vars),
-    });
-    imported++;
   }
   return { checked: remote.length, imported };
 });
 
 route('POST', '/comms/templates/:id/submit', 'comms', async ({ params }) => {
-  const cfg = await requireTwilio();
+  const cfg = await requireWaba();
   const t = await one<any>('SELECT * FROM message_templates WHERE id=$1', [params.id]);
   if (!t) throw notFound('Template not found');
-  if (isTwilioTemplate(t) && t.wa_status !== 'REJECTED') throw bad('This template has already been sent to WhatsApp');
-  validateForWhatsApp(t);
-  // A template that was sent before (rejected, or approved with Meta directly) may still hold its old name on WhatsApp.
-  return submitAndSave(cfg, t, {}, !!t.wa_template_name);
+  if (t.wa_template_id && t.wa_status !== 'REJECTED') throw bad('This template has already been sent to WhatsApp');
+  validateForMeta(t);
+  // A rejected template gets a new name, because WhatsApp will not reuse the old one straight away.
+  // Library templates go to Meta under their exact name; other templates get a name made from theirs.
+  const base = t.key && /^[a-z0-9_]+$/.test(t.key) ? t.key : templateSlug(t.name, t.id);
+  const slug = t.wa_status === 'REJECTED' ? `${base}_${Date.now().toString(36)}` : base;
+  const r = await submitTemplate(cfg, t, slug);
+  return update('message_templates', t.id, { wa_template_name: slug, wa_template_id: r.id, wa_status: r.status ?? 'PENDING', wa_rejected_reason: null, wa_category: r.category ?? null });
 });
 
 route('DELETE', '/comms/templates/:id', 'comms', async ({ params }) => {
   const t = await one<any>('SELECT * FROM message_templates WHERE id=$1', [params.id]);
   if (!t) throw notFound('Template not found');
-  if (isTwilioTemplate(t)) await deleteSubmittedTemplate(await requireTwilio(), t.wa_template_id);
+  if (t.wa_template_name) await deleteSubmittedTemplate(await requireWaba(), t.wa_template_name);
   await q('DELETE FROM message_templates WHERE id=$1', [params.id]);
   // An automatic message that was set to send it goes back to its built-in template (if that still exists).
   await q(`UPDATE settings SET auto_template_ids = COALESCE((SELECT jsonb_object_agg(k, v) FROM jsonb_each(auto_template_ids) e(k, v) WHERE v <> to_jsonb($1::int)), '{}')`, [t.id]);
 });
 
-/* ---------- WhatsApp connection (through Twilio) ---------- */
+/* ---------- WhatsApp Business connection ---------- */
 
 function webhookUrl(req: Request) {
   const host = req.headers.get('x-forwarded-host') || req.headers.get('host');
   return `https://${host}/api/whatsapp/webhook`;
 }
 
-/** Twilio can only reach a public address, so a computer running the app locally asks for no delivery reports. */
-const isPublic = (url: string) => !/^(localhost|\[|\d+\.\d+\.\d+\.\d+$)/.test(new URL(url).hostname) && new URL(url).hostname.includes('.');
-
 async function connectionView(req: Request) {
   const row = (await one<any>('SELECT * FROM whatsapp_settings'))!;
   return {
-    connected: !!row.twilio_token_enc, account_sid: row.twilio_account_sid, from: row.twilio_from, service_sid: row.twilio_service_sid,
+    connected: !!row.access_token_enc, phone_number_id: row.phone_number_id, waba_id: row.waba_id,
     display_phone: row.display_phone, verified_name: row.verified_name, quality_rating: row.quality_rating, connected_at: row.connected_at,
-    webhook_url: row.webhook_url ?? webhookUrl(req), reports_on: !!row.webhook_url,
+    has_app_secret: !!row.app_secret_enc, verify_token: row.verify_token, webhook_url: webhookUrl(req),
   };
 }
 
 route('GET', '/comms/whatsapp', 'comms', async ({ req }) => connectionView(req));
 
 /**
- * Usage and limits for the WhatsApp number: its quality and daily limit, the Twilio balance, how many messages this app sent,
- * and whether Twilio recently refused messages because the account ran out of credit or was suspended.
+ * Usage and limits for the WhatsApp number. Meta does not let apps read the prepaid balance, so this shows what is available:
+ * the number's quality and daily limit from Meta, how many messages this app sent, and whether Meta recently refused
+ * messages because the balance had run out (error 131042), which is the sign that credit needs adding.
  */
-// Twilio's answer about the number changes slowly, so it is reused for this long before asking again.
+// Meta's answer about the number changes slowly, so it is reused for this long before asking again.
 const LIVE_TTL = 10 * 60_000;
 
 route('GET', '/comms/whatsapp/status', 'comms', async ({ query }) => {
   const cfg = await waConfig();
   if (!cfg) return { connected: false };
-  // The quality and limit come from the saved copy while it is fresh; the Refresh button (?refresh=1) always asks Twilio.
+  // The quality and limit come from the saved copy while it is fresh; the Refresh button (?refresh=1) always asks Meta.
   const saved = await one<any>('SELECT wa_live, wa_live_at FROM whatsapp_settings');
-  let live: Awaited<ReturnType<typeof liveNumberStatus>> | null = saved?.wa_live ?? null;
+  let live: { quality_rating: string | null; tier: string | null; limit: number | null } | null = saved?.wa_live ?? null;
   let liveAt: string | null = saved?.wa_live_at ?? null;
   let error: string | null = null;
   const age = liveAt ? Date.now() - new Date(liveAt).getTime() : Infinity;
@@ -228,14 +205,14 @@ route('GET', '/comms/whatsapp/status', 'comms', async ({ query }) => {
       count(*) FILTER (WHERE date_trunc('month', sent_at AT TIME ZONE 'Asia/Kolkata') = date_trunc('month', gym_today()::timestamp)) sent_month,
       count(*) FILTER (WHERE sent_at AT TIME ZONE 'Asia/Kolkata' >= gym_today()) sent_today
     FROM messages WHERE channel='whatsapp' AND status='sent' AND wa_message_id IS NOT NULL`);
-  const refused = await one<any>(`SELECT count(*) n, max(created_at) last_at FROM messages WHERE channel='whatsapp' AND status='failed' AND error ~ '${NO_CREDIT}' AND created_at > now() - interval '7 days'`);
+  const refused = await one<any>(`SELECT count(*) n, max(created_at) last_at FROM messages WHERE channel='whatsapp' AND status='failed' AND error LIKE '%131042%' AND created_at > now() - interval '7 days'`);
   return {
-    connected: true, quality_rating: live?.quality_rating ?? null, tier: live?.tier ?? null, limit: live?.limit ?? null, balance: live?.balance ?? null, currency: live?.currency ?? null, live_at: liveAt, error,
-    ...usage, refused_count: refused?.n ?? 0, refused_last_at: refused?.last_at ?? null, billing_url: 'https://console.twilio.com/us1/billing/manage-billing/billing-overview',
+    connected: true, quality_rating: live?.quality_rating ?? null, tier: live?.tier ?? null, limit: live?.limit ?? null, live_at: liveAt, error,
+    ...usage, refused_count: refused?.n ?? 0, refused_last_at: refused?.last_at ?? null, billing_url: 'https://business.facebook.com/billing_hub',
   };
 });
 
-/** What WhatsApp charged, month by month, as read from Twilio (and from Meta before the move) and kept as history. */
+/** What WhatsApp charged, month by month, as read from Meta and kept as history. */
 route('GET', '/comms/whatsapp/costs', 'comms', async () => {
   const [rows, state] = await Promise.all([costHistory(), one<any>('SELECT costs_synced_at, costs_error FROM whatsapp_settings')]);
   return { rows, synced_at: state?.costs_synced_at ?? null, error: state?.costs_error ?? null };
@@ -243,44 +220,34 @@ route('GET', '/comms/whatsapp/costs', 'comms', async () => {
 
 route('POST', '/comms/whatsapp/costs/sync', 'comms', async () => {
   const r = await syncWhatsAppCosts();
-  if (!r) throw bad('Connect your Twilio account first (WhatsApp setup tab)');
-  if (r.error) throw bad(`Could not read costs from Twilio. ${r.error}`);
+  if (!r) throw bad('Connect your WhatsApp Business account first (WhatsApp setup tab)');
+  if (r.error) throw bad(`Could not read costs from Meta. ${r.error}`);
   return r;
 });
 
 route('PUT', '/comms/whatsapp', 'settings', async ({ body, req, user }) => {
   const v = parse(z.object({
-    account_sid: z.string().trim().regex(/^AC[0-9a-f]{32}$/i, 'must start with AC and be 34 characters'),
-    auth_token: s.text,
-    from: z.string().transform((x) => x.replace(/^whatsapp:/, '').replace(/[\s()-]/g, '')).pipe(z.string().regex(/^\+[1-9]\d{7,14}$/, 'must include the country code, like +919876543210')),
-    service_sid: s.text,
+    phone_number_id: z.string().trim().regex(/^\d{5,30}$/, 'must contain only numbers'),
+    waba_id: z.string().trim().regex(/^\d{5,30}$/, 'must contain only numbers'),
+    access_token: s.text, app_secret: s.text,
   }), body);
-  if (v.service_sid && !/^MG[0-9a-f]{32}$/i.test(v.service_sid)) throw bad('Messaging Service SID must start with MG and be 34 characters');
   const row = (await one<any>('SELECT * FROM whatsapp_settings'))!;
-  const sameAccount = row.twilio_account_sid === v.account_sid;
-  let token = v.auth_token;
+  let token = v.access_token;
   if (!token) {
-    const saved = await waConfig();
-    if (!saved || !sameAccount) throw bad('Please fill in: Auth Token');
-    token = saved.token;
+    if (!row.access_token_enc) throw bad('Please fill in: access token');
+    token = (await waConfig())!.token;
   }
   let info;
-  try { info = await verifyConnection({ sid: v.account_sid, token, from: v.from, service: v.service_sid }); } catch (e: any) { throw bad(`Could not connect. ${e.message}`); }
-  const url = webhookUrl(req);
+  try { info = await verifyConnection(v.phone_number_id, v.waba_id, token); } catch (e: any) { throw bad(`Could not connect. ${e.message}`); }
   await update('whatsapp_settings', user.gym_id, {
-    twilio_account_sid: v.account_sid, twilio_token_enc: encrypt(token), twilio_from: v.from, twilio_service_sid: v.service_sid ?? null, ...info, connected_at: new Date(),
-    webhook_url: isPublic(url) ? url : null, wa_live: null, wa_live_at: null, costs_tried_at: null, costs_error: null,
+    phone_number_id: v.phone_number_id, waba_id: v.waba_id, ...info, connected_at: new Date(),
+    access_token_enc: encrypt(token), ...(v.app_secret ? { app_secret_enc: encrypt(v.app_secret) } : {}),
   });
-  // Approvals belong to one Twilio account. After moving from Meta or from another account, templates must be linked or sent for approval again.
-  if (!sameAccount) {
-    await q(`UPDATE message_templates SET wa_template_id=NULL, wa_status=NULL, wa_rejected_reason=NULL, wa_category=NULL, wa_vars=NULL`);
-  }
   return connectionView(req);
 });
 
-// The account and number stay, so connecting the same account again keeps its template approvals.
 route('DELETE', '/comms/whatsapp', 'settings', async ({ user }) => {
-  await update('whatsapp_settings', user.gym_id, { twilio_token_enc: null, connected_at: null, wa_live: null, wa_live_at: null });
+  await update('whatsapp_settings', user.gym_id, { phone_number_id: null, waba_id: null, access_token_enc: null, app_secret_enc: null, display_phone: null, verified_name: null, quality_rating: null, connected_at: null });
 });
 
 /** Optional daily trigger. Reminders are also created whenever the owner opens the app. */

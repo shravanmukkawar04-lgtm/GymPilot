@@ -2,7 +2,7 @@
  * The WhatsApp template library: service (Meta) templates taken from the
  * "WhatsApp Meta Template & Broadcast Guide".
  *
- * - `key` is the exact WhatsApp template name. It must not change, and the variables keep their positions
+ * - `key` is the exact Meta template name. It must not change, and the variables keep their positions
  *   (the first {{blank}} is {{1}}, the next {{2}}, and so on). The wording around them may be changed.
  * - Blanks are written with names here. Some are filled in by the app for each member (see AUTO_VARS in messaging.ts);
  *   the rest are asked for when the message is sent.

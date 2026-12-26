@@ -327,7 +327,7 @@ function FieldInput({ f, v, set, values }: { f: Field; v: any; set: (val: any) =
   if (f.type === 'photo') return <PhotoInput value={v} current={f.current?.(values)} name={values.name} onChange={set} />;
   if (f.type === 'textarea') return <textarea {...common} rows={3} className="input" value={v ?? ''} onChange={(e) => set(e.target.value)} />;
   if (f.type === 'member') return <MemberPicker value={v} required={required} onChange={(id) => set(id)} />;
-  return <input {...common} className="input" type={f.type ?? 'text'} min={f.min} max={typeof f.max === 'function' ? f.max() : f.max} step={f.step ?? (f.type === 'number' ? 'any' : undefined)} value={v ?? ''} onChange={(e) => set(e.target.value)} />;
+  return <input {...common} className="input" type={f.type ?? 'text'} autoComplete={f.type === 'password' ? 'new-password' : undefined} min={f.min} max={typeof f.max === 'function' ? f.max() : f.max} step={f.step ?? (f.type === 'number' ? 'any' : undefined)} value={v ?? ''} onChange={(e) => set(e.target.value)} />;
 }
 
 export function FormFields({ fields, values, set }: { fields: Field[]; values: any; set: (name: string, val: any) => void }) {
