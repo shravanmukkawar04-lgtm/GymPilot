@@ -240,7 +240,7 @@ export const countAudience = async (audience: string) => {
 
 /** Which built-in template each automatic reminder uses, unless the owner chose another in Settings. */
 const AUTOMATION_TEMPLATES = {
-  expiry: 'packageexpiryreminder', today: 'todaypackageexpirynotice', expired: 'packageexpirednotification',
+  expiry: 'packageexpiryreminder', expired: 'packageexpirednotification',
   dues: 'memberpaymentduereminder', birthday: 'happybirthday',
 };
 
@@ -277,8 +277,9 @@ export async function runAutomations() {
 
   // Members who have left get no reminders.
   if (s.auto_expiry) {
-    for (const m of await q<any>(`SELECT *, valid_until - gym_today() AS days_to FROM member_overview WHERE NOT archived AND left_on IS NULL AND valid_until - gym_today() IN (7,3,1,0)`)) {
-      await add(m, m.days_to === 0 ? 'today' : 'expiry', `expiry:${m.id}:${m.valid_until}:${today}`);
+    // Two messages only: 2 days before the last day, and the day after it.
+    for (const m of await q<any>(`SELECT * FROM member_overview WHERE NOT archived AND left_on IS NULL AND valid_until = gym_today() + 2`)) {
+      await add(m, 'expiry', `expiry:${m.id}:${m.valid_until}:${today}`);
     }
     for (const m of await q<any>(`SELECT * FROM member_overview WHERE NOT archived AND left_on IS NULL AND valid_until = gym_today() - 1`)) {
       await add(m, 'expired', `expired:${m.id}:${m.valid_until}`);

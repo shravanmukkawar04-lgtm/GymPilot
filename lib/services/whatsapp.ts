@@ -56,7 +56,6 @@ async function twilio(cfg: Creds, url: string, init: { method?: string; json?: u
   });
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401) throw bad(`Twilio did not accept the Account SID and Auth Token${data?.code ? ` (code ${data.code})` : ''}`);
     throw bad(`Twilio: ${data?.message || `error ${res.status}`}${data?.code ? ` (code ${data.code})` : ''}`);
   }
   return data;
@@ -84,7 +83,19 @@ async function findSender(cfg: Creds, from: string) {
 }
 
 export async function verifyConnection(cfg: Creds & { from: string; service?: string | null }) {
-  const sender = await findSender(cfg, cfg.from);
+  // Checked first and on its own, so a wrong login is not confused with a problem with the number.
+  let account: any;
+  try {
+    account = await twilio(cfg, `${API}/2010-04-01/Accounts/${cfg.sid}.json`);
+  } catch (e: any) {
+    const size = cfg.token.length;
+    const hint = /^[0-9a-f]{32}$/i.test(cfg.token)
+      ? 'Copy both again from Account Info on the Twilio console home page. Test credentials and API keys do not work here.'
+      : `An Auth Token is 32 letters (a to f) and numbers, but what was entered ${size === 32 ? 'has other characters in it' : `has ${size} characters`}. Your browser may have filled in a saved password, so clear the box and paste the token again.`;
+    throw new Error(/code 20003/.test(e.message) ? `Twilio did not accept the login. ${hint} ${e.message}` : e.message);
+  }
+  if (account.status && account.status !== 'active') throw new Error(`The login is right, but this Twilio account is ${account.status}. Sort that out in Twilio first.`);
+  const sender = await findSender(cfg, cfg.from).catch((e: any) => { throw new Error(`The login is right, but Twilio would not list this account's WhatsApp numbers. ${e.message}`); });
   if (!sender) throw new Error(`${cfg.from} is not a WhatsApp sender in this Twilio account. Register it in Twilio under Messaging, Senders, WhatsApp senders.`);
   if (!String(sender.status).startsWith('ONLINE')) throw new Error(`${cfg.from} is not online in Twilio yet (status: ${sender.status}).`);
   if (cfg.service) await twilio(cfg, `${MESSAGING}/v1/Services/${cfg.service}`);
@@ -267,6 +278,24 @@ export async function sendTemplate(cfg: WaConfig, m: { to: string; content_sid: 
     },
   });
   return (r.sid ?? '') as string;
+}
+
+/** Twilio's shared test number. It works on a free trial, but only reaches phones that have joined it. */
+export const SANDBOX_NUMBER = '+14155238886';
+
+/** Sends one plain message and waits a few seconds for the outcome, since Twilio accepts a message before it knows whether it can deliver it. */
+export async function sendTest(cfg: Creds, m: { from: string; to: string; text: string }) {
+  const messages = `${API}/2010-04-01/Accounts/${cfg.sid}/Messages`;
+  let r = await twilio(cfg, `${messages}.json`, { form: { To: `whatsapp:${m.to}`, From: `whatsapp:${m.from}`, Body: m.text } });
+  for (let i = 0; i < 4 && !['delivered', 'read', 'failed', 'undelivered'].includes(r.status); i++) {
+    await new Promise((done) => setTimeout(done, 1500));
+    r = await twilio(cfg, `${messages}/${r.sid}.json`);
+  }
+  if (r.status === 'failed' || r.status === 'undelivered') {
+    const code = Number(r.error_code);
+    throw bad(`Twilio could not deliver it. ${code === 63015 || code === 63016 ? 'Send the join code from this phone to the Twilio number again, then retry.' : r.error_message || ''} (code ${r.error_code ?? 'unknown'})`);
+  }
+  return { status: r.status as string };
 }
 
 /* ---------- Webhook ---------- */

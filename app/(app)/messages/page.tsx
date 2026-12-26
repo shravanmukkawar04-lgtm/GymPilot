@@ -473,6 +473,7 @@ function Setup({ onChange }: { onChange: () => void }) {
   const { data, error, reload } = useApi('/comms/whatsapp');
   const [form, setForm] = useState(false);
   const [off, setOff] = useState(false);
+  const [test, setTest] = useState(false);
   if (error) return <ErrorNote message={error} retry={reload} />;
   if (!data) return <Loading />;
   const done = () => { reload(); onChange(); };
@@ -508,6 +509,11 @@ function Setup({ onChange }: { onChange: () => void }) {
         </ol>
       </Card>
 
+      <Card className="lg:col-span-2" title="Try Twilio first" subtitle="Sends one message to your own phone. Works on a free Twilio trial. Members get nothing, and your details are not saved."
+        action={<Button onClick={() => setTest(true)}><Send /> Send a test message</Button>}>
+        <p className="text-muted text-[13px]">In Twilio, open Messaging → Try it out → <b>Send a WhatsApp message</b>. From your own WhatsApp, send the join code shown there to Twilio’s number. Then press Send a test message.</p>
+      </Card>
+
       <Card className="lg:col-span-2" title="Delivery reports and STOP replies" subtitle="Needs the app on a public HTTPS address.">
         <div className="mb-2"><Copyable label="Webhook URL for incoming messages" value={data.webhook_url} /></div>
         <p className="text-muted text-[13px]">
@@ -524,6 +530,14 @@ function Setup({ onChange }: { onChange: () => void }) {
           { name: 'service_sid', label: 'Messaging Service SID (optional)', full: true, placeholder: 'MG…' },
         ]}
         onSubmit={async (v) => { await api('/comms/whatsapp', { method: 'PUT', body: v }); toast('Twilio connected'); done(); }} />}
+      {test && <FormModal title="Send a test message" subtitle="Goes to one phone only. Nothing here is saved." submitLabel="Send test" initial={{ account_sid: data.account_sid ?? '', from: '+14155238886' }} onClose={() => setTest(false)}
+        fields={[
+          { name: 'account_sid', label: 'Account SID', required: true, full: true, placeholder: 'AC…' },
+          { name: 'auth_token', label: 'Auth Token', type: 'password', required: true, full: true },
+          { name: 'to', label: 'Your WhatsApp number, with country code', required: true, full: true, placeholder: '+919876543210', help: 'This phone must have sent the join code first.' },
+          { name: 'from', label: 'Twilio number to send from', required: true, full: true, help: 'Twilio’s free test number. Change it if Twilio shows you a different one.' },
+        ]}
+        onSubmit={async (v) => { const r = await api('/comms/whatsapp/test', { body: v }); toast(['delivered', 'read'].includes(r.status) ? 'Test message delivered' : 'Twilio accepted the message. Check your phone.'); }} />}
       {off && <Confirm danger title="Disconnect Twilio?" text="Automatic sending stops. Your templates stay here." confirmLabel="Disconnect" onClose={() => setOff(false)} onConfirm={async () => { await api('/comms/whatsapp', { method: 'DELETE' }); toast('Disconnected'); done(); }} />}
     </div>
   );

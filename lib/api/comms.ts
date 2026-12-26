@@ -6,7 +6,7 @@ import * as s from './schemas';
 import { AUTO_VARS, channelStatus, countAudience, flushQueue, processCampaign, queueAudience } from '../services/messaging';
 import { runAllAutomations } from '../services/notify';
 import {
-  blankNames, deleteSubmittedTemplate, encrypt, isTwilioTemplate, listRemoteTemplates, liveNumberStatus, submitTemplate, templateSlug, validateForWhatsApp, verifyConnection, waConfig, WaConfig,
+  blankNames, deleteSubmittedTemplate, encrypt, isTwilioTemplate, listRemoteTemplates, liveNumberStatus, SANDBOX_NUMBER, sendTest, submitTemplate, templateSlug, validateForWhatsApp, verifyConnection, waConfig, WaConfig,
 } from '../services/whatsapp';
 
 const templateSchema = z.object({
@@ -276,6 +276,19 @@ route('PUT', '/comms/whatsapp', 'settings', async ({ body, req, user }) => {
     await q(`UPDATE message_templates SET wa_template_id=NULL, wa_status=NULL, wa_rejected_reason=NULL, wa_category=NULL, wa_vars=NULL`);
   }
   return connectionView(req);
+});
+
+/** One test message to one phone, to try Twilio (also on a free trial) before connecting. Nothing is saved, and members are not involved. */
+route('POST', '/comms/whatsapp/test', 'settings', async ({ body }) => {
+  const phone = z.string().transform((x) => x.replace(/^whatsapp:/, '').replace(/[\s()-]/g, '')).pipe(z.string().regex(/^\+[1-9]\d{7,14}$/, 'must include the country code, like +919876543210'));
+  const v = parse(z.object({
+    account_sid: z.string().trim().regex(/^AC[0-9a-f]{32}$/i, 'must start with AC and be 34 characters'),
+    auth_token: s.reqText, to: phone, from: phone.nullish(),
+  }), body);
+  const gym = await one<any>('SELECT gym_name FROM settings');
+  return sendTest({ sid: v.account_sid, token: v.auth_token }, {
+    from: v.from ?? SANDBOX_NUMBER, to: v.to, text: `Test message from ${gym?.gym_name || 'your gym'}, sent by Kineto through Twilio. If you can read this, sending works.`,
+  });
 });
 
 // The account and number stay, so connecting the same account again keeps its template approvals.

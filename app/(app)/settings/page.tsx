@@ -45,7 +45,7 @@ const TABS: { key: string; label: string; groups?: Group[] }[] = [
       { name: 'member_login_url', label: 'Login link in the registration message', placeholder: 'https://yourgym.com (optional)', full: true, show: (v) => !!v.auto_welcome,
         help: 'Shown as "Login URL" in that message. Leave it blank if members have no login; it then shows a dash.' },
       { name: 'auto_renewal', label: 'Membership renewed', type: 'checkbox', help: 'Renewal confirmation, when a membership is renewed or the plan is changed' },
-      { name: 'auto_expiry', label: 'Membership ending', type: 'checkbox', help: '7, 3 and 1 days before, on the day, and the day after' },
+      { name: 'auto_expiry', label: 'Membership ending', type: 'checkbox', help: '2 days before it ends, and the day after' },
       { name: 'auto_freeze', label: 'Membership put on hold', type: 'checkbox', help: 'When a hold is added' },
       { name: 'auto_birthday', label: 'Birthday wishes', type: 'checkbox' },
     ] },
