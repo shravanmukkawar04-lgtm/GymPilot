@@ -18,7 +18,7 @@ const VAR = /\{\{\s*(\w+)\s*\}\}/g;
 const blanks = (body: string, auto: string[]) => [...new Set([...body.matchAll(VAR)].map((m) => m[1]))].filter((v) => !auto.includes(v));
 const pretty = (v: string) => v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 const fill = (body: string, values: Record<string, string>) => body.replace(VAR, (m, k) => values[k] || SAMPLE_VALUES[k] || m);
-const isReady = (t: any) => !!t?.wa_template_name && (!t.wa_status || t.wa_status === 'APPROVED');
+const isReady = (t: any) => !!t?.wa_template_id && t.wa_status === 'APPROVED';
 /** A template's text with its blanks' names left out. WhatsApp sees blanks by position, so renaming one changes nothing it approved. */
 const shape = (x: string | null | undefined) => (x ?? '').replace(VAR, '{{}}');
 const fmtClock = (t: string) => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''} ${h < 12 ? 'AM' : 'PM'}`; };
@@ -192,7 +192,7 @@ function Compose({ d, onDone, openSetup }: { d: any; onDone: (toCampaigns: boole
 
         {channel === 'whatsapp' && (
           automatic
-            ? <p className="flex items-center gap-2 text-brand-dark mb-3"><CheckCircle2 className="size-4 shrink-0" /> Sends automatically from your WhatsApp Business number. Meta bills your account per message.</p>
+            ? <p className="flex items-center gap-2 text-brand-dark mb-3"><CheckCircle2 className="size-4 shrink-0" /> Sends automatically from your WhatsApp Business number. Twilio bills your account per message.</p>
             : d.channels.whatsapp_api
               ? <p className="text-amber mb-3">{template ? 'This template is not approved yet.' : 'Your own wording cannot be sent in bulk through WhatsApp Business.'} Messages will wait in Ready to send for one-click sending. Use an approved template to send automatically.</p>
               : <p className="text-muted mb-3">WhatsApp Business is not connected, so these will wait in Ready to send for one-click sending. <button type="button" className="text-brand underline" onClick={openSetup}>Connect it</button></p>
@@ -303,10 +303,10 @@ function Templates({ d, reload, openSetup }: { d: any; reload: () => void; openS
   return (
     <Card pad={false} title="Message templates" subtitle="WhatsApp only allows bulk sending with templates Meta has approved, usually within a day"
       action={<span className="flex flex-wrap justify-end gap-2">
-        {d.channels.whatsapp_api && <Button disabled={busy} onClick={() => run(() => api('/comms/templates/sync', { body: {} }), (r) => `Checked ${r.checked} templates with Meta${r.imported ? `, ${r.imported} imported` : ''}`)}><RefreshCw /> Check approval</Button>}
+        {d.channels.whatsapp_api && <Button disabled={busy} onClick={() => run(() => api('/comms/templates/sync', { body: {} }), (r) => `Checked ${r.checked} templates in Twilio${r.imported ? `, ${r.imported} imported` : ''}`)}><RefreshCw /> Check approval</Button>}
         <Button variant="primary" onClick={() => setEdit({})}><Plus /> Create template</Button>
       </span>}>
-      {!d.channels.whatsapp_api && <p className="mx-4 mb-3 bg-canvas rounded-lg p-3">Connect WhatsApp Business to send templates for approval. <button className="text-brand underline" onClick={openSetup}>Connect now</button></p>}
+      {!d.channels.whatsapp_api && <p className="mx-4 mb-3 bg-canvas rounded-lg p-3">Connect Twilio to send templates for approval. <button className="text-brand underline" onClick={openSetup}>Connect now</button></p>}
       <Table rows={d.templates} onRow={setEdit}
         cols={[
           { key: 'name', label: 'Name', render: (r) => <span><span className="block font-medium text-ink">{r.name}</span><span className="text-muted text-[13px]">{r.category === 'MARKETING' ? 'Greeting or offer' : 'Information'}</span><CategoryNote t={r} /></span> },
@@ -322,7 +322,7 @@ function Templates({ d, reload, openSetup }: { d: any; reload: () => void; openS
       {edit && <TemplateEditor t={edit} d={d} onClose={() => setEdit(null)} onDone={reload} />}
       {del && <Confirm danger title={`Delete "${del.name}"?`} confirmLabel="Delete"
         text={[
-          del.wa_template_name ? 'It will also be deleted from your WhatsApp Business account.' : 'This cannot be undone.',
+          del.wa_template_id?.startsWith('HX') ? 'It will also be deleted from your Twilio account.' : 'This cannot be undone.',
           (del.key || Object.values(d.auto_template_ids ?? {}).includes(del.id)) && 'An automatic message uses it. After deleting, choose another template for it in Settings, under Automatic messages, or it stops being sent.',
         ].filter(Boolean).join(' ')} onClose={() => setDel(null)} onConfirm={async () => { await api(`/comms/templates/${del.id}`, { method: 'DELETE' }); toast('Template deleted'); reload(); }} />}
     </Card>
@@ -337,7 +337,7 @@ function Campaigns() {
   if (!data) return <Loading />;
   const auto = data.filter((c) => c.total > 0);
   return (
-    <Card pad={false} title="Bulk sends" subtitle="Delivered and Read need the webhook from WhatsApp setup">
+    <Card pad={false} title="Bulk sends" subtitle="Delivered and Read need the app on a public HTTPS address">
       <Table rows={auto} empty={<Empty icon={Send} title="No bulk messages sent yet" />}
         cols={[
           { key: 'name', label: 'Message', render: (r) => <span className="font-medium text-ink">{r.name}</span> },
@@ -370,7 +370,7 @@ function History() {
           { key: 'to_name', label: 'To', render: (r) => <span className="font-medium text-ink">{r.to_name}</span> },
           { key: 'channel', label: 'By', render: (r) => <span className="capitalize">{r.channel}</span> },
           { key: 'delivery_status', label: 'Status', render: (r) => r.delivery_status ? <Badge tone={r.delivery_status === 'read' ? 'green' : 'blue'}>{LABEL[r.delivery_status] ?? r.delivery_status}</Badge> : <Badge>Opened by you</Badge> },
-          { key: 'billing_category', label: 'Billed as', render: (r) => r.billing_category
+          { key: 'billing_category', label: 'Type', render: (r) => r.billing_category
             ? <Badge tone={r.billing_category === 'marketing' ? 'amber' : r.billable === false ? 'gray' : 'green'}>{r.billing_category[0].toUpperCase() + r.billing_category.slice(1)}{r.billable === false ? ' (free)' : ''}</Badge> : <span className="text-muted">—</span> },
           { key: 'body', label: 'Message', render: (r) => <span className="block min-w-64 max-w-xl whitespace-normal text-[13px] leading-snug"><WaText text={r.body} /></span> },
         ]} />
@@ -394,17 +394,18 @@ function Copyable({ label, value }: { label: string; value: string }) {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** What Meta charged for messages, month by month. Saved each time it is read, so it stays as history. */
+/** What messages cost, month by month. Saved each time it is read, so it stays as history, including what Meta charged before Twilio. */
 function CostHistory() {
   const { data, error, reload } = useApi('/comms/whatsapp/costs');
   const [busy, setBusy] = useState(false);
   if (error) return <ErrorNote message={error} retry={reload} />;
   if (!data) return null;
   const money = (n: number, c?: string | null) => (!c || c === 'INR' ? inr(n) : `${c} ${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(n)}`);
-  const months = [...new Set<string>(data.rows.map((r: any) => r.month))];
+  // Meta's older charges can be in another currency, so they are never added to Twilio's.
+  const months = [...new Set<string>(data.rows.map((r: any) => `${r.month}|${r.source}`))];
   const refresh = async () => {
     setBusy(true);
-    try { const r = await api('/comms/whatsapp/costs/sync', { body: {} }); toast(`Costs updated from Meta (${r.days} day${r.days === 1 ? '' : 's'} of charges)`); reload(); }
+    try { const r = await api('/comms/whatsapp/costs/sync', { body: {} }); toast(`Costs updated from Twilio (${r.days} day${r.days === 1 ? '' : 's'} of charges)`); reload(); }
     catch (e: any) { toast(e.message, 'error'); reload(); }
     setBusy(false);
   };
@@ -413,15 +414,15 @@ function CostHistory() {
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div>
           <div className="font-semibold text-ink">Message cost</div>
-          <div className="text-muted text-[13px]">{data.synced_at ? `Read from Meta on ${fmtDateTime(data.synced_at)}. Meta can take a day to settle the latest charges. Updated automatically every 3 days, or press Read from Meta.` : 'Not read from Meta yet.'}</div>
+          <div className="text-muted text-[13px]">{data.synced_at ? `Read from Twilio on ${fmtDateTime(data.synced_at)}. Covers everything this Twilio account sent. Updated automatically every 3 days, or press Read from Twilio.` : 'Not read from Twilio yet.'}</div>
         </div>
-        <Button size="sm" disabled={busy} onClick={refresh}><RefreshCw /> Read from Meta</Button>
+        <Button size="sm" disabled={busy} onClick={refresh}><RefreshCw /> Read from Twilio</Button>
       </div>
       {data.error && <p className="text-amber text-[13px] mb-2">Last attempt failed: {data.error}</p>}
       {!months.length ? <p className="text-muted text-[13px]">No charges recorded yet.</p> : (
-        <Table rows={months.map((m) => ({ id: m, month: m, rows: data.rows.filter((r: any) => r.month === m) }))}
+        <Table rows={months.map((m) => ({ id: m, month: m.split('|')[0], source: m.split('|')[1], rows: data.rows.filter((r: any) => `${r.month}|${r.source}` === m) }))}
           cols={[
-            { key: 'month', label: 'Month', render: (r) => <span className="font-medium text-ink">{MONTHS[Number(r.month.slice(5)) - 1]} {r.month.slice(0, 4)}</span> },
+            { key: 'month', label: 'Month', render: (r) => <span className="font-medium text-ink">{MONTHS[Number(r.month.slice(5)) - 1]} {r.month.slice(0, 4)}{r.source === 'meta' && <span className="text-muted font-normal"> (Meta)</span>}</span> },
             { key: 'cat', label: 'By type', render: (r) => <span className="text-muted text-[13px]">{r.rows.map((x: any) => `${x.category[0].toUpperCase()}${x.category.slice(1)} ${money(x.cost, x.currency)} (${x.volume})`).join(' · ')}</span> },
             { key: 'total', label: 'Total', align: 'right', render: (r) => <b className="text-ink">{money(r.rows.reduce((a: number, x: any) => a + Number(x.cost), 0), r.rows[0].currency)}</b> },
           ]} />
@@ -432,9 +433,9 @@ function CostHistory() {
 
 const TIER_NOTE = 'How many different people Meta lets this number message in 24 hours. It grows as your number is used well.';
 
-/** What can be known about WhatsApp usage. Meta does not let apps read the prepaid credit balance, so we say so and point to Meta. */
+/** The number's health, the Twilio balance and what was sent. */
 function Usage() {
-  // Meta's answer is saved for a few minutes on the server; Refresh asks Meta again.
+  // Twilio's answer is saved for a few minutes on the server; Refresh asks again.
   const [force, setForce] = useState(false);
   const { data, error, reload } = useApi(`/comms/whatsapp/status${force ? '?refresh=1' : ''}`);
   if (error) return <ErrorNote message={error} retry={reload} />;
@@ -442,26 +443,27 @@ function Usage() {
   if (!data.connected) return null;
   const n = (v: number) => new Intl.NumberFormat('en-IN').format(Number(v ?? 0));
   return (
-    <Card title="WhatsApp usage and credit" subtitle="Straight from Meta where Meta shares it" className="lg:col-span-2"
+    <Card title="WhatsApp usage and credit" subtitle="Straight from your Twilio account" className="lg:col-span-2"
       action={<Button size="sm" onClick={() => (force ? reload() : setForce(true))}><RefreshCw /> Refresh</Button>}>
       {data.refused_count > 0 && (
         <div className="mb-4 flex items-start gap-2 bg-rose-soft text-rose rounded-lg p-3">
           <AlertCircle className="size-4 mt-0.5 shrink-0" />
-          <span><b>Meta refused {data.refused_count} message{data.refused_count === 1 ? '' : 's'} because the credit ran out</b> (last on {fmtDateTime(data.refused_last_at)}). Add credit in Meta billing, then send them again from Ready to send.</span>
+          <span><b>Twilio refused {data.refused_count} message{data.refused_count === 1 ? '' : 's'} because the account is out of credit or suspended</b> (last on {fmtDateTime(data.refused_last_at)}). Check Twilio billing, then send them again from Ready to send.</span>
         </div>
       )}
-      <dl className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div><dt className="text-muted text-[13px]">Daily limit</dt><dd className="text-ink font-medium">{data.limit ? `${n(data.limit)} people` : data.tier === 'TIER_UNLIMITED' ? 'No limit' : '—'}</dd><dd className="text-faint text-xs mt-0.5">{TIER_NOTE}</dd></div>
+      <dl className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div><dt className="text-muted text-[13px]">Twilio balance</dt><dd className="text-ink font-medium tabular-nums">{data.balance == null ? '—' : `${data.currency ?? ''} ${Number(data.balance).toFixed(2)}`}</dd></div>
+        <div><dt className="text-muted text-[13px]">Daily limit</dt><dd className="text-ink font-medium">{data.limit ? `${n(data.limit)} people` : data.tier ?? '—'}</dd><dd className="text-faint text-xs mt-0.5">{TIER_NOTE}</dd></div>
         <div><dt className="text-muted text-[13px]">Sent in the last 24 hours</dt><dd className="text-ink font-medium tabular-nums">{n(data.sent_24h)}{data.limit ? ` of ${n(data.limit)}` : ''}</dd></div>
         <div><dt className="text-muted text-[13px]">Sent this month</dt><dd className="text-ink font-medium tabular-nums">{n(data.sent_month)}</dd><dd className="text-faint text-xs mt-0.5">{n(data.sent_today)} today</dd></div>
         <div><dt className="text-muted text-[13px]">Number quality</dt><dd className="text-ink font-medium">{data.quality_rating ?? '—'}</dd></div>
       </dl>
-      {data.error && <p className="text-amber text-[13px] mt-3">Could not reach Meta just now{data.live_at ? ', so this is the last answer it gave' : ''}: {data.error}</p>}
-      {data.live_at && !data.error && <p className="text-faint text-xs mt-3">Quality and limit checked with Meta at {fmtDateTime(data.live_at)}. Press Refresh to check again.</p>}
+      {data.error && <p className="text-amber text-[13px] mt-3">Could not reach Twilio just now{data.live_at ? ', so this is the last answer it gave' : ''}: {data.error}</p>}
+      {data.live_at && !data.error && <p className="text-faint text-xs mt-3">Checked with Twilio at {fmtDateTime(data.live_at)}. Press Refresh to check again.</p>}
       <CostHistory />
       <div className="mt-4 pt-4 border-t border-line flex flex-wrap items-center gap-3">
-        <p className="flex-1 min-w-60 text-muted text-[13px]">Meta does not share your remaining prepaid balance with apps, so it cannot be shown here. Check it in Meta billing. We watch for Meta refusing messages for lack of credit, and warn you here and on the dashboard.</p>
-        <Button href={data.billing_url} target="_blank" rel="noreferrer"><ExternalLink /> Check balance in Meta</Button>
+        <p className="flex-1 min-w-60 text-muted text-[13px]">Messages stop when your Twilio balance runs out. If Twilio refuses messages for lack of credit, we warn you here and on the dashboard.</p>
+        <Button href={data.billing_url} target="_blank" rel="noreferrer"><ExternalLink /> Add credit in Twilio</Button>
       </div>
     </Card>
   );
@@ -477,7 +479,7 @@ function Setup({ onChange }: { onChange: () => void }) {
   return (
     <div className="grid lg:grid-cols-2 gap-4 items-start">
       <Usage />
-      <Card title="WhatsApp Business account" action={data.connected ? <Badge tone="green">Connected</Badge> : <Badge>Not connected</Badge>}>
+      <Card title="WhatsApp through Twilio" action={data.connected ? <Badge tone="green">Connected</Badge> : <Badge>Not connected</Badge>}>
         {data.connected ? (
           <>
             <dl className="grid grid-cols-2 gap-3 mb-4">
@@ -491,38 +493,38 @@ function Setup({ onChange }: { onChange: () => void }) {
         ) : (
           <>
             <p className="mb-4">Connect once to send approved templates to everyone automatically from your business number.</p>
-            <Button variant="primary" onClick={() => setForm(true)}><Link2 /> Connect WhatsApp Business</Button>
+            <Button variant="primary" onClick={() => setForm(true)}><Link2 /> Connect Twilio</Button>
           </>
         )}
       </Card>
 
-      <Card title="What you need from Meta" subtitle="From business.facebook.com and developers.facebook.com">
+      <Card title="What you need from Twilio" subtitle="From console.twilio.com">
         <ol className="list-decimal pl-4 space-y-2">
-          <li>Create a Meta app of type <b>Business</b> and add the <b>WhatsApp</b> product.</li>
-          <li>Add and verify your business phone number. It cannot stay on the normal WhatsApp app.</li>
-          <li>Copy the <b>Phone number ID</b> and <b>WhatsApp Business Account ID</b> from WhatsApp → API Setup.</li>
-          <li>In Business Settings, create a <b>System User</b> and a permanent token with <code className="bg-canvas rounded px-1">whatsapp_business_messaging</code> and <code className="bg-canvas rounded px-1">whatsapp_business_management</code>.</li>
-          <li>Add a payment method in WhatsApp Manager, because Meta bills per message.</li>
+          <li>Create a Twilio account, upgrade it from trial and add credit. Twilio bills per message.</li>
+          <li>Under Messaging → Senders → <b>WhatsApp senders</b>, register your business number. It cannot stay on the normal WhatsApp app. A number already used with Meta directly has to be moved to Twilio first.</li>
+          <li>Copy the <b>Account SID</b> and <b>Auth Token</b> from the Twilio console home page.</li>
+          <li>Optional: if you send through a <b>Messaging Service</b>, add the number to it and copy its SID.</li>
+          <li>After connecting, open Templates here and press <b>Send for approval</b>. Templates approved with Meta directly need approval again through Twilio.</li>
         </ol>
       </Card>
 
-      <Card className="lg:col-span-2" title="Delivery reports (optional)" subtitle="Shows Delivered and Read, and honours STOP replies. Needs the app on a public HTTPS address.">
-        <div className="grid md:grid-cols-2 gap-3 mb-2">
-          <Copyable label="Callback URL" value={data.webhook_url} />
-          <Copyable label="Verify token" value={data.verify_token} />
-        </div>
-        <p className="text-muted text-[13px]">In your Meta app, open WhatsApp → Configuration, paste these, and subscribe to <b>messages</b>. Add your App Secret under Update details. {data.has_app_secret ? 'App Secret is saved.' : 'No App Secret saved yet.'}</p>
+      <Card className="lg:col-span-2" title="Delivery reports and STOP replies" subtitle="Needs the app on a public HTTPS address.">
+        <div className="mb-2"><Copyable label="Webhook URL for incoming messages" value={data.webhook_url} /></div>
+        <p className="text-muted text-[13px]">
+          {data.reports_on ? 'Delivered and Read reports are on. ' : data.connected ? 'Delivered and Read reports are off, because Twilio was connected from a private address. Open the app on its public address and save the details again. ' : 'Delivered and Read reports turn on by themselves when you connect. '}
+          To honour STOP replies, open your WhatsApp sender in Twilio and paste this address as the webhook for incoming messages, with method <b>HTTP POST</b>.
+        </p>
       </Card>
 
-      {form && <FormModal title="Connect WhatsApp Business" subtitle="We check these with Meta before saving. Your token is stored encrypted." submitLabel="Check and connect" initial={{ phone_number_id: data.phone_number_id ?? '', waba_id: data.waba_id ?? '' }} onClose={() => setForm(false)}
+      {form && <FormModal title="Connect Twilio" subtitle="We check these with Twilio before saving. Your token is stored encrypted." submitLabel="Check and connect" initial={{ account_sid: data.account_sid ?? '', from: data.from ?? '', service_sid: data.service_sid ?? '' }} onClose={() => setForm(false)}
         fields={[
-          { name: 'phone_number_id', label: 'Phone number ID', required: true, full: true },
-          { name: 'waba_id', label: 'WhatsApp Business Account ID', required: true, full: true },
-          { name: 'access_token', label: 'Permanent access token', type: 'password', required: !data.connected, full: true, help: data.connected ? 'Leave blank to keep the saved token.' : undefined },
-          { name: 'app_secret', label: 'App Secret (for delivery reports)', type: 'password', full: true, help: 'Optional. Meta app → App settings → Basic.' },
+          { name: 'account_sid', label: 'Account SID', required: true, full: true, placeholder: 'AC…', help: data.account_sid ? 'With a different account, every template has to be approved again.' : undefined },
+          { name: 'auth_token', label: 'Auth Token', type: 'password', required: !data.connected, full: true, help: data.connected ? 'Leave blank to keep the saved token.' : undefined },
+          { name: 'from', label: 'WhatsApp number, with country code', required: true, full: true, placeholder: '+919876543210' },
+          { name: 'service_sid', label: 'Messaging Service SID (optional)', full: true, placeholder: 'MG…' },
         ]}
-        onSubmit={async (v) => { await api('/comms/whatsapp', { method: 'PUT', body: v }); toast('WhatsApp Business connected'); done(); }} />}
-      {off && <Confirm danger title="Disconnect WhatsApp Business?" text="Automatic sending stops. Your templates stay here." confirmLabel="Disconnect" onClose={() => setOff(false)} onConfirm={async () => { await api('/comms/whatsapp', { method: 'DELETE' }); toast('Disconnected'); done(); }} />}
+        onSubmit={async (v) => { await api('/comms/whatsapp', { method: 'PUT', body: v }); toast('Twilio connected'); done(); }} />}
+      {off && <Confirm danger title="Disconnect Twilio?" text="Automatic sending stops. Your templates stay here." confirmLabel="Disconnect" onClose={() => setOff(false)} onConfirm={async () => { await api('/comms/whatsapp', { method: 'DELETE' }); toast('Disconnected'); done(); }} />}
     </div>
   );
 }

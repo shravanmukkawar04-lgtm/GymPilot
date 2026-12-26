@@ -599,7 +599,7 @@ ALTER TABLE expenses ADD COLUMN IF NOT EXISTS supplier_payment_id int REFERENCES
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_supplier_payment ON expenses (supplier_payment_id);
 ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS purchase_id int REFERENCES purchases(id) ON DELETE SET NULL;
 
--- What WhatsApp charged, per day and category, read from Meta's pricing report. Kept as history.
+-- What WhatsApp charged, per day and category. Kept as history: read from Meta's pricing report before the move to Twilio, from Twilio since.
 CREATE TABLE IF NOT EXISTS whatsapp_costs (
   id serial PRIMARY KEY,
   day date NOT NULL,
@@ -612,14 +612,24 @@ CREATE TABLE IF NOT EXISTS whatsapp_costs (
 ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS costs_synced_at timestamptz;
 ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS costs_error text;
 ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS costs_tried_at timestamptz;
--- Meta's last answer about the number (quality, daily limit), kept so the setup tab does not ask Meta on every visit.
+-- Twilio's last answer about the number (quality, daily limit, balance), kept so the setup tab does not ask on every visit.
 ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS wa_live jsonb;
 ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS wa_live_at timestamptz;
--- How Meta billed each message, from its delivery reports. And the category Meta gave each template.
+-- The kind of message (marketing, utility), and the category Meta gave each template.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS billing_category text;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS billable boolean;
 ALTER TABLE message_templates ADD COLUMN IF NOT EXISTS wa_category text;
 ALTER TABLE message_templates ADD COLUMN IF NOT EXISTS wa_previous_category text;
+-- WhatsApp goes through Twilio. The older Meta columns (phone_number_id, waba_id, access_token_enc, app_secret_enc, verify_token) are no longer used.
+ALTER TABLE whatsapp_settings
+  ADD COLUMN IF NOT EXISTS twilio_account_sid text,
+  ADD COLUMN IF NOT EXISTS twilio_token_enc text,
+  ADD COLUMN IF NOT EXISTS twilio_from text,         -- +919876543210
+  ADD COLUMN IF NOT EXISTS twilio_service_sid text,  -- optional Messaging Service
+  ADD COLUMN IF NOT EXISTS webhook_url text;         -- where Twilio sends delivery reports; null when the app has no public address
+ALTER TABLE whatsapp_costs ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'meta';  -- meta, twilio
+-- The template's own blank names in order, when it was made in Twilio. Null means 1, 2, 3...
+ALTER TABLE message_templates ADD COLUMN IF NOT EXISTS wa_vars jsonb;
 -- Shown as "Login URL" in the member registration message.
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS member_login_url text;
 
@@ -699,11 +709,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_branch_month ON payroll_runs (bra
 ALTER TABLE biometric_enrollments DROP CONSTRAINT IF EXISTS biometric_enrollments_pkey;
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_enrollments_branch_pin ON biometric_enrollments (branch_id, device_user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS gym_counters_key ON gym_counters (gym_id, name);
-CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_costs_day ON whatsapp_costs (gym_id, day, category);
+DROP INDEX IF EXISTS whatsapp_costs_day;
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_costs_source_day ON whatsapp_costs (gym_id, source, day, category);
 CREATE UNIQUE INDEX IF NOT EXISTS photos_ref ON photos (gym_id, kind, ref_id);
 CREATE INDEX IF NOT EXISTS branches_gym_idx ON branches (gym_id);
 CREATE INDEX IF NOT EXISTS users_gym_idx ON users (gym_id);
-CREATE INDEX IF NOT EXISTS whatsapp_settings_phone_idx ON whatsapp_settings (phone_number_id);
+CREATE INDEX IF NOT EXISTS whatsapp_settings_twilio_idx ON whatsapp_settings (twilio_account_sid, twilio_from);
 
 -- Member numbers count up separately for each gym: M0001, M0002, ...
 INSERT INTO gym_counters (gym_id, name, last_no)

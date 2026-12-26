@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import { Db, one, q } from '../db';
 import { bad } from '../api/router';
 import { getSettings } from './billing';
-import { sendTemplate, waConfig, WaConfig } from './whatsapp';
+import { isTwilioTemplate, sendTemplate, waConfig, WaConfig } from './whatsapp';
 
 const VAR = /\{\{\s*(\w+)\s*\}\}/g;
 
@@ -42,15 +42,14 @@ export async function channelStatus() {
   return { whatsapp_api: !!cfg, sms: !!process.env.SMS_GATEWAY_URL, email: !!process.env.SMTP_URL };
 }
 
-const whatsappReady = (t: { wa_template_name?: string | null; wa_status?: string | null } | null) =>
-  !!t?.wa_template_name && (!t.wa_status || t.wa_status === 'APPROVED');
+const whatsappReady = (t: { wa_template_id?: string | null; wa_status?: string | null } | null) => isTwilioTemplate(t) && t?.wa_status === 'APPROVED';
 
 /** Returns the provider's message id, or null when the message must wait for one-click sending. */
 async function deliver(m: any, cfg: WaConfig | null): Promise<string | null> {
   if (m.channel === 'whatsapp') {
     if (!cfg || !whatsappReady(m)) return null;
     if (!m.phone) throw new Error('No phone number on file');
-    return sendTemplate(cfg, { to: normalizePhone(m.phone), name: m.wa_template_name, language: m.language ?? 'en', params: m.params ?? [] });
+    return sendTemplate(cfg, { to: normalizePhone(m.phone), content_sid: m.wa_template_id, params: m.params ?? [], keys: m.wa_vars });
   }
   if (m.channel === 'sms') {
     if (!process.env.SMS_GATEWAY_URL) return null;
@@ -76,7 +75,7 @@ async function sendClaimed(where: string, params: unknown[], limit: number) {
      ) RETURNING id`, params);
   if (!claimed.length) return { sent: 0, failed: 0, waiting: 0, count: 0 };
   const rows = await q<any>(
-    `SELECT m.*, t.wa_template_name, t.wa_status, t.language FROM messages m LEFT JOIN message_templates t ON t.id=m.template_id
+    `SELECT m.*, t.wa_template_id, t.wa_status, t.wa_vars, lower(COALESCE(t.wa_category, t.category)) AS wa_kind FROM messages m LEFT JOIN message_templates t ON t.id=m.template_id
      WHERE m.id = ANY($1) ORDER BY m.id`, [claimed.map((c) => c.id)]);
   const cfg = await waConfig();
   let sent = 0, failed = 0, waiting = 0, next = 0;
@@ -91,7 +90,7 @@ async function sendClaimed(where: string, params: unknown[], limit: number) {
           await q(`UPDATE messages SET status='queued', claimed_at=NULL WHERE id=$1`, [m.id]);
         } else {
           sent++;
-          await q(`UPDATE messages SET status='sent', sent_at=now(), error=NULL, wa_message_id=$2, delivery_status='sent' WHERE id=$1`, [m.id, id || null]);
+          await q(`UPDATE messages SET status='sent', sent_at=now(), error=NULL, wa_message_id=$2, delivery_status='sent', billing_category=$3 WHERE id=$1`, [m.id, id || null, m.channel === 'whatsapp' ? m.wa_kind : null]);
         }
       } catch (e: any) {
         failed++;
