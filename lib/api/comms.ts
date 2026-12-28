@@ -130,7 +130,20 @@ route('POST', '/comms/templates/sync', 'comms', async () => {
       imported++;
     }
   }
-  return { checked: remote.length, imported };
+  // A template this WhatsApp account does not have (deleted in Meta, or from an account used before) goes back to
+  // "Not submitted", so it can be sent for approval again. Skipped when the list is long enough to have been cut short.
+  let missing = 0;
+  if (remote.length < 1000) {
+    const names = new Set(remote.map((r) => r.name));
+    for (const l of local) {
+      if (!l.wa_template_name || names.has(l.wa_template_name)) continue;
+      const reset = await q(
+        `UPDATE message_templates SET wa_template_name=NULL, wa_template_id=NULL, wa_status=NULL, wa_rejected_reason=NULL, wa_category=NULL
+         WHERE id=$1 AND wa_template_name=$2 RETURNING id`, [l.id, l.wa_template_name]);
+      missing += reset.length;
+    }
+  }
+  return { checked: remote.length, imported, missing };
 });
 
 route('POST', '/comms/templates/:id/submit', 'comms', async ({ params }) => {

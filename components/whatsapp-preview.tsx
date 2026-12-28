@@ -4,7 +4,7 @@ import { Badge, WaText } from './ui';
 
 /** Example details shown in previews, so a template reads like a real message. Real messages use each person's own details. */
 export const SAMPLE_VALUES: Record<string, string> = {
-  name: 'Rohan Patil', plan: 'Quarterly plan', package: 'Quarterly plan', expiry_date: '25 Dec 2026', start_date: '25 Sep 2026', days_left: '7', due_date: '30 Nov 2026',
+  name: 'Rohan Patil', plan: 'Quarterly plan', package: 'Quarterly plan', expiry_date: '25 Dec 2026', start_date: '25 Sep 2026', days_left: '2', due_date: '30 Nov 2026',
   total_fee: '₹4,000', paid_amount: '₹2,500', payment_method: 'UPI', amount_due: '₹1,500', due_amount: '₹1,500', username: 'M0042', login_url: 'yourgym.com/login',
   receipt_no: 'FIT/26-27/0042', previously_paid: '₹1,000', payment_received: '₹1,500', outstanding_balance: '₹1,500', payment_date: '21 Nov 2026',
   bill_no: 'FIT/26-27/0051', invoice_no: 'FIT/26-27/0051', products: 'Whey protein × 1', purchase_date: '21 Nov 2026', total_amount: '₹2,000', discount: '₹200',

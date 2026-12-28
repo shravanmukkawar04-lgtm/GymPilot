@@ -106,7 +106,7 @@ const VAR = /\{\{\s*(\w+)\s*\}\}/g;
 
 const SAMPLES: Record<string, string> = {
   name: 'Rahul Sharma', plan: 'Premium Annual', package: 'Premium Annual', gym_name: 'ABC Fitness Club',
-  expiry_date: '07 Sep 2026', start_date: '01 Sep 2026', days_left: '7', due_date: '15 Sep 2026', resume_date: '15 Sep 2026',
+  expiry_date: '07 Sep 2026', start_date: '01 Sep 2026', days_left: '2', due_date: '15 Sep 2026', resume_date: '15 Sep 2026',
   total_fee: '₹15,000', paid_amount: '₹10,000', amount_due: '₹5,000', due_amount: '₹5,000', payment_method: 'UPI',
   contact_phone: '+91 98765 43210', contact_email: 'info@abcfitness.com',
   receipt_no: 'REC-2026-00125', previously_paid: '₹5,000', payment_received: '₹5,000', outstanding_balance: '₹5,000', payment_date: '31 Aug 2026',
@@ -160,8 +160,20 @@ export async function submitTemplate(cfg: WaConfig, t: any, slug: string) {
 export const editSubmittedTemplate = (cfg: WaConfig, t: any) =>
   graph(`/${t.wa_template_id}`, cfg.token, { method: 'POST', body: { components: components(t) } });
 
-export const deleteSubmittedTemplate = (cfg: WaConfig, name: string) =>
-  graph(`/${cfg.waba_id}/message_templates?name=${encodeURIComponent(name)}`, cfg.token, { method: 'DELETE' });
+/**
+ * Deletes a template from Meta. One that Meta no longer has counts as deleted, for example when it was removed
+ * in WhatsApp Manager or belonged to an account the gym used before. Any other failure is still reported.
+ */
+export async function deleteSubmittedTemplate(cfg: WaConfig, name: string) {
+  const path = `/${cfg.waba_id}/message_templates?name=${encodeURIComponent(name)}`;
+  try {
+    await graph(path, cfg.token, { method: 'DELETE' });
+  } catch (e) {
+    // Meta's name filter also returns partial matches, so look for the exact name.
+    const found = await graph(`${path}&fields=name&limit=100`, cfg.token).catch(() => null);
+    if (!found || found.paging?.next || (found.data ?? []).some((t: any) => t.name === name)) throw e;
+  }
+}
 
 export async function listRemoteTemplates(cfg: WaConfig) {
   const rows: any[] = [];

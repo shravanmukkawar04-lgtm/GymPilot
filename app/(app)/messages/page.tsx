@@ -303,7 +303,7 @@ function Templates({ d, reload, openSetup }: { d: any; reload: () => void; openS
   return (
     <Card pad={false} title="Message templates" subtitle="WhatsApp only allows bulk sending with templates Meta has approved, usually within a day"
       action={<span className="flex flex-wrap justify-end gap-2">
-        {d.channels.whatsapp_api && <Button disabled={busy} onClick={() => run(() => api('/comms/templates/sync', { body: {} }), (r) => `Checked ${r.checked} templates with Meta${r.imported ? `, ${r.imported} imported` : ''}`)}><RefreshCw /> Check approval</Button>}
+        {d.channels.whatsapp_api && <Button disabled={busy} onClick={() => run(() => api('/comms/templates/sync', { body: {} }), (r) => `Checked ${r.checked} templates with Meta${r.imported ? `, ${r.imported} imported` : ''}${r.missing ? `. ${r.missing} not found there, so send them for approval again` : ''}`)}><RefreshCw /> Check approval</Button>}
         <Button variant="primary" onClick={() => setEdit({})}><Plus /> Create template</Button>
       </span>}>
       {!d.channels.whatsapp_api && <p className="mx-4 mb-3 bg-canvas rounded-lg p-3">Connect WhatsApp Business to send templates for approval. <button className="text-brand underline" onClick={openSetup}>Connect now</button></p>}
